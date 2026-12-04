@@ -504,8 +504,8 @@ class SkyBlastersGame {
     });
 
     const touchToggle = document.getElementById('pause-touch-toggle') as HTMLInputElement;
-    const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-    this.touchMode = isTouchDevice;
+    const isCoarseTouch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    this.touchMode = isCoarseTouch;
     touchToggle.checked = this.touchMode;
     document.getElementById('touch-controls')!.classList.toggle('hidden', !this.touchMode);
     touchToggle.addEventListener('change', () => {

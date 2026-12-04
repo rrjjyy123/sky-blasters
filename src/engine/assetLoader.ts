@@ -41,24 +41,50 @@ export class AssetLoader {
         this.gltfLoader.load(
           url,
           (gltf) => {
+            const baseDir = url.slice(0, url.lastIndexOf('/') + 1);
+
             gltf.scene.traverse((obj) => {
               if ((obj as THREE.Mesh).isMesh) {
                 const m = obj as THREE.Mesh;
                 m.castShadow = true;
                 m.receiveShadow = true;
+
+                // Santa Village Meshy GLBs declare their sibling JPG texture in userData.texture
+                const extTex =
+                  (m.userData?.texture as string | undefined) ||
+                  (m.parent?.userData?.texture as string | undefined);
+
+                if (extTex) {
+                  const texUrl = baseDir + extTex;
+                  let map = this.texCache.get(texUrl);
+                  if (!map) {
+                    map = this.texLoader.load(texUrl);
+                    map.flipY = false;
+                    map.colorSpace = THREE.SRGBColorSpace;
+                    map.anisotropy = 4;
+                    this.texCache.set(texUrl, map);
+                  }
+                  m.material = new THREE.MeshStandardMaterial({
+                    map,
+                    roughness: 0.62,
+                    metalness: 0.06,
+                    envMapIntensity: 0.65
+                  });
+                  return;
+                }
+
                 const hasVertexColor = Boolean(m.geometry?.attributes?.color);
                 const mats = Array.isArray(m.material) ? m.material : [m.material];
                 const patched = mats.map((mat) => {
                   if (!mat) return mat;
-                  if (hasVertexColor) {
-                    const std = new THREE.MeshStandardMaterial({
+                  if (hasVertexColor && !(mat as THREE.MeshStandardMaterial).map) {
+                    return new THREE.MeshStandardMaterial({
                       color: 0xffffff,
                       vertexColors: true,
                       roughness: 0.52,
                       metalness: 0.08,
                       envMapIntensity: 0.65
                     });
-                    return std;
                   }
                   if ('envMapIntensity' in mat) {
                     (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.75;

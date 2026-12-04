@@ -141,7 +141,7 @@ def build_scatter_shotgun():
     m_body = make_mat("ShotgunDark", (0.16, 0.18, 0.23), metallic=0.68, roughness=0.30)
     m_orange = make_mat("SafetyOrange", (0.98, 0.42, 0.08), metallic=0.22, roughness=0.24)
     m_steel = make_mat("ChromeSteel", (0.80, 0.84, 0.90), metallic=0.86, roughness=0.18)
-    m_glow = make_mat("SolarCore", (1.0, 0.62, 0.08), metallic=0.0, roughness=0.08, emission=(1.0, 0.55, 0.05), emission_strength=5.0)
+    m_glow = make_mat("SolarCore", (1.0, 0.45, 0.04), metallic=0.1, roughness=0.18, emission=(1.0, 0.42, 0.04), emission_strength=1.8)
 
     add_beveled_box("Body", (0, 0.02, 0.0), (0.13, 0.38, 0.13), m_orange, bevel_w=0.016)
     add_beveled_box("Lower", (0, 0.04, -0.055), (0.10, 0.34, 0.055), m_body, bevel_w=0.01)
