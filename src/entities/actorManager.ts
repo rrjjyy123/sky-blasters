@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   SKINS,
+  WEAPONS,
   type AABB,
   type GameMode,
   type PlayerNetState,
@@ -8,6 +9,7 @@ import {
 } from '../types';
 import { AssetLoader } from '../engine/assetLoader';
 import { moveWithColliders, raycastColliders } from '../engine/physics';
+import { CharacterAnimator } from './characterAnimator';
 
 export interface CombatTarget {
   id: string;
@@ -31,7 +33,11 @@ export interface CombatTarget {
   root: THREE.Group;
   hpBarFill: THREE.Mesh;
   disposeVisuals: () => void;
+  animator: CharacterAnimator | null;
   hitFlash: number;
+  shootRecoil: number;
+  grounded: boolean;
+  lastPos: THREE.Vector3;
   // AI fields
   aiWaypoint: THREE.Vector3;
   aiStrafeDir: number;
@@ -146,14 +152,26 @@ export class ActorManager {
     height: number,
     name: string,
     team: TeamId,
-    isBoss = false
-  ): Promise<{ root: THREE.Group; hpFill: THREE.Mesh; disposeVisuals: () => void }> {
+    isBoss = false,
+    attachBlaster = false
+  ): Promise<{ root: THREE.Group; hpFill: THREE.Mesh; disposeVisuals: () => void; animator: CharacterAnimator | null }> {
     const root = new THREE.Group();
     let fallbackGeo: THREE.BufferGeometry | null = null;
     let fallbackMat: THREE.Material | null = null;
+    let animator: CharacterAnimator | null = null;
     try {
-      const { root: model } = await this.loader.spawnNormalizedGLB(modelUrl, height, 0);
+      const { root: model, animations } = await this.loader.spawnNormalizedGLB(modelUrl, height, 0);
       root.add(model);
+      const isHoverUnit = modelUrl.includes('prop_drone');
+      animator = new CharacterAnimator(model, animations, isHoverUnit);
+      if (attachBlaster && animator.heroRig) {
+        try {
+          const wLoaded = await this.loader.loadGLB(WEAPONS[0].model);
+          animator.attachHandWeapon(wLoaded.scene.clone(true));
+        } catch {
+          // ignore weapon clone failure
+        }
+      }
     } catch {
       fallbackGeo = new THREE.CapsuleGeometry(0.42, height - 0.85, 6, 12);
       fallbackMat = new THREE.MeshStandardMaterial({
@@ -184,6 +202,7 @@ export class ActorManager {
     return {
       root,
       hpFill: plate.hpFill,
+      animator,
       disposeVisuals: () => {
         plate.dispose();
         ringGeo.dispose();
@@ -210,7 +229,14 @@ export class ActorManager {
       const sp = spawnPool[i % spawnPool.length].clone();
       const name = BOT_NAMES[i % BOT_NAMES.length];
 
-      const { root, hpFill, disposeVisuals } = await this.buildActorVisual(skin.model, 1.95, name, team === 'none' ? 'red' : team);
+      const { root, hpFill, disposeVisuals, animator } = await this.buildActorVisual(
+        skin.model,
+        1.95,
+        name,
+        team === 'none' ? 'red' : team,
+        false,
+        true
+      );
       root.position.copy(sp);
 
       this.targets.set(id, {
@@ -234,7 +260,11 @@ export class ActorManager {
         root,
         hpBarFill: hpFill,
         disposeVisuals,
+        animator,
         hitFlash: 0,
+        shootRecoil: 0,
+        grounded: true,
+        lastPos: sp.clone(),
         aiWaypoint: new THREE.Vector3((Math.random() - 0.5) * 44, 0, (Math.random() - 0.5) * 44),
         aiStrafeDir: Math.random() < 0.5 ? -1 : 1,
         aiStrafeTimer: 1 + Math.random() * 2,
@@ -262,7 +292,7 @@ export class ActorManager {
       const maxHp = Math.round((tpl.hp + wave * 14) * (isBoss ? 2.6 : 1));
       const height = isBoss ? 3.2 : tpl.height;
       const name = isBoss ? `👑 보스 ${tpl.name}` : tpl.name;
-      const { root, hpFill, disposeVisuals } = await this.buildActorVisual(tpl.model, height, name, 'red', isBoss);
+      const { root, hpFill, disposeVisuals, animator } = await this.buildActorVisual(tpl.model, height, name, 'red', isBoss, false);
       root.position.copy(sp);
 
       this.targets.set(id, {
@@ -287,7 +317,11 @@ export class ActorManager {
         root,
         hpBarFill: hpFill,
         disposeVisuals,
+        animator,
         hitFlash: 0,
+        shootRecoil: 0,
+        grounded: true,
+        lastPos: sp.clone(),
         aiWaypoint: new THREE.Vector3(0, 0, 0),
         aiStrafeDir: Math.random() < 0.5 ? -1 : 1,
         aiStrafeTimer: 1.5,
@@ -321,11 +355,13 @@ export class ActorManager {
         this.spawningIds.add(uid);
         try {
           const skin = SKINS.find((s) => s.id === st.skin) || SKINS[0];
-          const { root, hpFill, disposeVisuals } = await this.buildActorVisual(
+          const { root, hpFill, disposeVisuals, animator } = await this.buildActorVisual(
             skin.model,
             1.95,
             st.name || '플레이어',
-            st.team === 'blue' ? 'blue' : 'red'
+            st.team === 'blue' ? 'blue' : 'red',
+            false,
+            true
           );
           if (gen !== this.sessionGen || !this.latestRemoteIds.has(uid) || this.targets.has(uid)) {
             this.scene.remove(root);
@@ -356,7 +392,11 @@ export class ActorManager {
             root,
             hpBarFill: hpFill,
             disposeVisuals,
+            animator,
             hitFlash: 0,
+            shootRecoil: 0,
+            grounded: true,
+            lastPos: new THREE.Vector3(st.x, st.y, st.z),
             aiWaypoint: new THREE.Vector3(),
             aiStrafeDir: 1,
             aiStrafeTimer: 1,
@@ -486,17 +526,21 @@ export class ActorManager {
       t.hpBarFill.scale.x = ratio;
       t.hpBarFill.position.x = -(1 - ratio) * 0.45;
 
-      // Hit flash wobble
+      // Hit flash & shoot recoil decay
       if (t.hitFlash > 0) {
         t.hitFlash = Math.max(0, t.hitFlash - dt * 5);
-        t.root.scale.setScalar(1 + t.hitFlash * 0.14);
+        t.root.scale.setScalar(1 + t.hitFlash * 0.10);
       } else {
         t.root.scale.setScalar(1);
       }
+      if (t.shootRecoil > 0) {
+        t.shootRecoil = Math.max(0, t.shootRecoil - dt * 4.5);
+      }
 
       if (!t.isBot) {
-        // Remote player smooth interpolation
+        // Remote player smooth interpolation + full skeletal animation driven by real speed!
         t.root.visible = t.alive;
+        t.lastPos.copy(t.pos);
         if (t.targetPos) {
           t.pos.lerp(t.targetPos, Math.min(1, dt * 14));
           t.root.position.copy(t.pos);
@@ -504,6 +548,17 @@ export class ActorManager {
         if (t.targetRotY !== undefined) {
           t.rotY = lerpAngle(t.rotY, t.targetRotY, Math.min(1, dt * 14));
           t.root.rotation.y = t.rotY + Math.PI;
+        }
+        if (t.alive && t.animator) {
+          const movedDist = Math.hypot(t.pos.x - t.lastPos.x, t.pos.z - t.lastPos.z);
+          const estSpeed = dt > 0.0001 ? movedDist / dt : 0;
+          t.animator.update(dt, {
+            speed: estSpeed,
+            grounded: Math.abs(t.pos.y - t.lastPos.y) < 0.06,
+            shootRecoil: t.shootRecoil,
+            hitReact: t.hitFlash,
+            holdingWeapon: true
+          });
         }
         continue;
       }
@@ -593,9 +648,11 @@ export class ActorManager {
       t.vel.y -= 26 * dt;
 
       const mv = moveWithColliders(t.pos, t.vel, dt, t.radius, t.height, colliders);
+      t.grounded = mv.grounded;
       // Random hop over low obstacles or when stuck
       if (mv.grounded && Math.random() < dt * 0.35) {
         t.vel.y = 9.2;
+        t.grounded = false;
       }
 
       // Clamp inside arena bounds
@@ -604,6 +661,18 @@ export class ActorManager {
 
       t.root.position.copy(t.pos);
       t.root.rotation.y = t.rotY;
+
+      // Update live skeletal / mixer / hover animation!
+      if (t.animator) {
+        const horizSpeed = Math.hypot(t.vel.x, t.vel.z);
+        t.animator.update(dt, {
+          speed: horizSpeed,
+          grounded: t.grounded,
+          shootRecoil: t.shootRecoil,
+          hitReact: t.hitFlash,
+          holdingWeapon: !t.isWaveMob
+        });
+      }
 
       // Shooting AI with line-of-sight check
       t.aiFireCooldown -= dt;
@@ -617,6 +686,7 @@ export class ActorManager {
         const blocked = raycastColliders(eye, dir, dist - 0.5, colliders);
 
         if (!blocked) {
+          t.shootRecoil = 1.0;
           const hitChance = t.isWaveMob ? 0.55 : 0.45;
           const missOffset = new THREE.Vector3(
             (Math.random() - 0.5) * 1.4,

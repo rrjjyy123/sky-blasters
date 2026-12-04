@@ -44,6 +44,10 @@ export class AssetLoader {
             const baseDir = url.slice(0, url.lastIndexOf('/') + 1);
 
             gltf.scene.traverse((obj) => {
+              if (obj.name === 'body_low') {
+                obj.visible = false;
+                return;
+              }
               if ((obj as THREE.Mesh).isMesh) {
                 const m = obj as THREE.Mesh;
                 m.castShadow = true;

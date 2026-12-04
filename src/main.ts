@@ -18,6 +18,7 @@ import { moveWithColliders, raycastColliders } from './engine/physics';
 import { ArenaBuilder, type ArenaData } from './world/arenaBuilder';
 import { WeaponSystem, type BouncyOrb } from './weapons/weaponSystem';
 import { ActorManager, type CombatTarget } from './entities/actorManager';
+import { CharacterAnimator } from './entities/characterAnimator';
 import { FirebaseNet } from './net/firebaseNet';
 import { SoundEngine } from './audio/soundEngine';
 import { HudController } from './ui/hudController';
@@ -41,6 +42,7 @@ class SkyBlastersGame {
   private currentRoomHostId = '';
   private assignedRoomTeam: TeamId | null = null;
   private lobbyHeroGroup = new THREE.Group();
+  private lobbyHeroAnimator: CharacterAnimator | null = null;
   private lobbyPedestal = new THREE.Group();
   private lobbyOrbitAngle = 0;
   private lobbyDragging = false;
@@ -241,19 +243,22 @@ class SkyBlastersGame {
     while (this.lobbyHeroGroup.children.length > 0) {
       this.lobbyHeroGroup.remove(this.lobbyHeroGroup.children[0]);
     }
+    this.lobbyHeroAnimator = null;
     const skin = SKINS.find((s) => s.id === this.selectedSkin) || SKINS[0];
     document.getElementById('preview-skin-name')!.textContent = skin.name;
     try {
-      const { root } = await this.loader.spawnNormalizedGLB(skin.model, 2.15, 0);
+      const { root, animations } = await this.loader.spawnNormalizedGLB(skin.model, 2.15, 0);
       root.position.y = 0.35;
       this.lobbyHeroGroup.add(root);
-      // Floating mini pulse blaster beside hero
-      const wLoaded = await this.loader.loadGLB(WEAPONS[0].model);
-      const blaster = wLoaded.scene.clone(true);
-      blaster.scale.setScalar(1.1);
-      blaster.position.set(0.85, 1.35, 0.35);
-      blaster.rotation.set(0.1, -0.5, 0.15);
-      this.lobbyHeroGroup.add(blaster);
+
+      const anim = new CharacterAnimator(root, animations, false);
+      try {
+        const wLoaded = await this.loader.loadGLB(WEAPONS[0].model);
+        anim.attachHandWeapon(wLoaded.scene.clone(true));
+      } catch {
+        // ignore
+      }
+      this.lobbyHeroAnimator = anim;
     } catch {
       // ignore
     }
@@ -1200,6 +1205,8 @@ class SkyBlastersGame {
     if (this.appState !== 'playing' && this.appState !== 'paused') return;
     if (ev.type === 'shoot' && ev.ox !== undefined && ev.hx !== undefined) {
       const def = WEAPONS[ev.weapon] || WEAPONS[0];
+      const shooter = this.actors.targets.get(ev.from);
+      if (shooter) shooter.shootRecoil = 1.0;
       this.weapons.spawnTracer(
         new THREE.Vector3(ev.ox, ev.oy || 1.5, ev.oz || 0),
         new THREE.Vector3(ev.hx, ev.hy || 1.5, ev.hz || 0),
@@ -1428,7 +1435,17 @@ class SkyBlastersGame {
     if (this.appState === 'lobby') {
       // Smooth heroic 3D lobby showcase camera orbiting the center platform
       if (!this.lobbyDragging) {
-        this.lobbyHeroGroup.rotation.y += dt * 0.45;
+        this.lobbyHeroGroup.rotation.y += dt * 0.38;
+      }
+      if (this.lobbyHeroAnimator) {
+        this.lobbyHeroAnimator.update(dt, {
+          speed: 0,
+          grounded: true,
+          shootRecoil: 0,
+          hitReact: 0,
+          lobbyMode: true,
+          holdingWeapon: true
+        });
       }
       this.lobbyOrbitAngle += dt * 0.12;
       const r = 5.4;
