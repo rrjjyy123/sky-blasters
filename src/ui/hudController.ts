@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WEAPONS, type AABB, type GameMode, type JumpPad, type LeaderboardEntry, type PickupItem, type TeamId } from '../types';
+import { WEAPONS, type AABB, type GameMode, type JumpPad, type LeaderboardEntry, type PickupItem, type RoomSummary, type TeamId } from '../types';
 import type { CombatTarget } from '../entities/actorManager';
 
 export class HudController {
@@ -12,6 +12,13 @@ export class HudController {
   private shieldText = document.getElementById('shield-text')!;
   private dashCdFill = document.getElementById('dash-cd-fill')!;
   private shieldCdFill = document.getElementById('shield-cd-fill')!;
+  private ultCdFill = document.getElementById('ult-cd-fill')!;
+  private ultLabel = document.getElementById('ult-label')!;
+  private ultPill = document.getElementById('pill-ult')!;
+  private overdriveVignette = document.getElementById('overdrive-vignette')!;
+  private dmgDirArc = document.getElementById('dmg-dir-arc')!;
+  private chatFeed = document.getElementById('chat-feed')!;
+  private dmgDirTimeout = 0;
 
   private weaponName = document.getElementById('weapon-name')!;
   private ammoCur = document.getElementById('ammo-cur')!;
@@ -20,6 +27,8 @@ export class HudController {
 
   private scoreBlue = document.getElementById('score-blue')!;
   private scoreRed = document.getElementById('score-red')!;
+  private scoreLabelLeft = document.getElementById('score-label-left')!;
+  private scoreLabelRight = document.getElementById('score-label-right')!;
   private modeBadge = document.getElementById('hud-mode-badge')!;
   private timerEl = document.getElementById('hud-timer')!;
   private roomCodeEl = document.getElementById('hud-room-code')!;
@@ -48,6 +57,16 @@ export class HudController {
   public setHeaderInfo(mode: GameMode, mapName: string, roomCode: string | null) {
     this.modeBadge.textContent =
       mode === 'tdm' ? '팀 데스매치' : mode === 'ffa' ? '개인전 FFA' : '웨이브 디펜스';
+    if (mode === 'tdm') {
+      this.scoreLabelLeft.textContent = 'BLUE';
+      this.scoreLabelRight.textContent = 'RED';
+    } else if (mode === 'ffa') {
+      this.scoreLabelLeft.textContent = '내 처치';
+      this.scoreLabelRight.textContent = '목표';
+    } else {
+      this.scoreLabelLeft.textContent = 'WAVE';
+      this.scoreLabelRight.textContent = '처치';
+    }
     this.mapNameEl.textContent = mapName;
     this.roomCodeEl.textContent = roomCode || 'SOLO';
     document.getElementById('sb-room-info')!.textContent = `방 코드: ${roomCode || 'SOLO'}`;
@@ -60,7 +79,9 @@ export class HudController {
     maxShield: number,
     dashReadyRatio: number,
     shieldSkillReadyRatio: number,
-    shieldActive: boolean
+    shieldActive: boolean,
+    ultCharge: number,
+    overdriveActive: boolean
   ) {
     const hpPct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
     const shPct = Math.max(0, Math.min(100, (shield / maxShield) * 100));
@@ -76,6 +97,12 @@ export class HudController {
     this.dashCdFill.style.width = `${Math.round(dashReadyRatio * 100)}%`;
     this.shieldCdFill.style.width = `${Math.round(shieldSkillReadyRatio * 100)}%`;
     this.shieldVignette.style.opacity = shieldActive ? '1' : '0';
+
+    const uPct = Math.max(0, Math.min(100, Math.round(ultCharge)));
+    this.ultCdFill.style.width = `${uPct}%`;
+    this.ultLabel.textContent = overdriveActive ? '폭주!' : uPct >= 100 ? '발동!' : `${uPct}%`;
+    this.ultPill.classList.toggle('ready', uPct >= 100 || overdriveActive);
+    this.overdriveVignette.style.opacity = overdriveActive ? '1' : '0';
   }
 
   public updateWeapon(weaponIdx: number, ammo: number, reloading: boolean, reloadProgress: number, spreadPx: number, showScope: boolean) {
@@ -94,14 +121,64 @@ export class HudController {
     }
 
     this.crosshair.style.setProperty('--spread', `${Math.round(spreadPx)}px`);
+    this.crosshair.classList.toggle('ch-shotgun', def.key === 'shotgun');
+    this.crosshair.classList.toggle('ch-launcher', def.key === 'launcher');
     this.crosshair.classList.toggle('hidden', showScope);
     this.sniperScope.classList.toggle('hidden', !showScope);
+  }
+
+  public flashDamageDirection(angleRad: number) {
+    const deg = (angleRad * 180) / Math.PI;
+    this.dmgDirArc.style.transform = `rotate(${deg}deg)`;
+    this.dmgDirArc.style.opacity = '1';
+    window.clearTimeout(this.dmgDirTimeout);
+    this.dmgDirTimeout = window.setTimeout(() => {
+      this.dmgDirArc.style.opacity = '0';
+    }, 450);
+  }
+
+  public pushQuickChat(sender: string, text: string) {
+    const el = document.createElement('div');
+    el.className = 'chat-bubble';
+    el.innerHTML = `<strong>${escapeHtml(sender)}</strong>${escapeHtml(text)}`;
+    this.chatFeed.appendChild(el);
+    while (this.chatFeed.children.length > 4) {
+      this.chatFeed.firstElementChild?.remove();
+    }
+    window.setTimeout(() => el.remove(), 4500);
+  }
+
+  public renderOpenRooms(rooms: RoomSummary[], onJoin: (code: string) => void) {
+    const el = document.getElementById('open-rooms-list');
+    if (!el) return;
+    if (rooms.length === 0) {
+      el.innerHTML = '<div class="room-empty">열려 있는 공개 방이 없습니다. 새 방을 만들어 보세요!</div>';
+      return;
+    }
+    el.innerHTML = rooms
+      .map((r) => {
+        const mapLabel = r.map === 'city' ? '🏙️시티' : r.map === 'snow' ? '❄️스노우' : '🎃캐슬';
+        const modeLabel = r.mode === 'tdm' ? '팀전' : r.mode === 'ffa' ? '개인전' : '웨이브';
+        return `<div class="room-row">
+          <span><strong>${escapeHtml(r.code)}</strong>${mapLabel} · ${modeLabel} (${r.playerCount}명)</span>
+          <button class="btn-mini join-room-btn" data-code="${escapeHtml(r.code)}">참가</button>
+        </div>`;
+      })
+      .join('');
+    el.querySelectorAll<HTMLButtonElement>('.join-room-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.code) onJoin(btn.dataset.code);
+      });
+    });
   }
 
   public updateMatchHeader(mode: GameMode, blueScore: number, redScore: number, remainingSec: number, wave: number, fps: number) {
     if (mode === 'wave') {
       this.scoreBlue.textContent = `W${wave}`;
       this.scoreRed.textContent = `${redScore}`;
+    } else if (mode === 'ffa') {
+      this.scoreBlue.textContent = String(blueScore);
+      this.scoreRed.textContent = '20';
     } else {
       this.scoreBlue.textContent = String(blueScore);
       this.scoreRed.textContent = String(redScore);
@@ -135,7 +212,7 @@ export class HudController {
     const y = (-p.y * 0.5 + 0.5) * window.innerHeight;
     const el = document.createElement('div');
     el.className = headshot ? 'float-dmg crit' : 'float-dmg';
-    el.textContent = headshot ? `CRIT -${amount}!` : `-${amount}`;
+    el.textContent = headshot ? `치명타 -${amount}!` : `-${amount}`;
     el.style.left = `${x + (Math.random() - 0.5) * 18}px`;
     el.style.top = `${y - 10}px`;
     this.dmgLayer.appendChild(el);

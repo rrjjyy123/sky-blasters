@@ -46,12 +46,26 @@ export class AssetLoader {
                 const m = obj as THREE.Mesh;
                 m.castShadow = true;
                 m.receiveShadow = true;
+                const hasVertexColor = Boolean(m.geometry?.attributes?.color);
                 const mats = Array.isArray(m.material) ? m.material : [m.material];
-                for (const mat of mats) {
-                  if (mat && 'envMapIntensity' in mat) {
-                    (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.85;
+                const patched = mats.map((mat) => {
+                  if (!mat) return mat;
+                  if (hasVertexColor) {
+                    const std = new THREE.MeshStandardMaterial({
+                      color: 0xffffff,
+                      vertexColors: true,
+                      roughness: 0.52,
+                      metalness: 0.08,
+                      envMapIntensity: 0.65
+                    });
+                    return std;
                   }
-                }
+                  if ('envMapIntensity' in mat) {
+                    (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.75;
+                  }
+                  return mat;
+                });
+                m.material = Array.isArray(m.material) ? patched : patched[0];
               }
             });
             resolve({ scene: gltf.scene, animations: gltf.animations || [] });

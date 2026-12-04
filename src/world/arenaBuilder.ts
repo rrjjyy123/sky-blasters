@@ -17,6 +17,7 @@ export interface ArenaData {
   weatherParticles: THREE.Points | null;
   halfSize: number;
   ambientTick: (dt: number, elapsed: number) => void;
+  dispose: () => void;
 }
 
 export class ArenaBuilder {
@@ -40,47 +41,57 @@ export class ArenaBuilder {
     const pickups: PickupItem[] = [];
     const pickupMeshes = new Map<string, THREE.Object3D>();
     const halfSize = 38;
+    const ownedGeos: THREE.BufferGeometry[] = [];
+    const ownedMats: THREE.Material[] = [];
+    const ownedTex: THREE.Texture[] = [];
+    const trackMesh = (m: THREE.Mesh) => {
+      ownedGeos.push(m.geometry);
+      if (Array.isArray(m.material)) ownedMats.push(...m.material);
+      else ownedMats.push(m.material);
+      return m;
+    };
 
     const arenaName =
       id === 'city' ? '네온 시티 스퀘어' : id === 'snow' ? '스노우 플라자' : '스푸키 캐슬';
 
-    // 1. Lighting, Fog & HDRI Environment
+    // 1. Lighting, Fog & HDRI Environment (tuned for rich color contrast & zero washout!)
     const hdrPath =
       id === 'city'
         ? './assets/hdr/day.hdr'
         : id === 'snow'
-          ? './assets/hdr/sunset.hdr'
+          ? './assets/hdr/night.hdr'
           : './assets/hdr/night.hdr';
 
     if (quality !== 'low') {
       try {
         const envTex = await this.loader.loadHDR(hdrPath, this.renderer);
         scene.environment = envTex;
-        scene.background = envTex;
-        scene.backgroundBlurriness = id === 'spooky' ? 0.12 : 0.06;
+        scene.background =
+          id === 'snow' ? new THREE.Color(0x1b365d) : envTex;
+        scene.backgroundBlurriness = id === 'spooky' ? 0.12 : 0.05;
       } catch {
-        scene.background = new THREE.Color(id === 'spooky' ? 0x0b0a1f : id === 'snow' ? 0x89b4e5 : 0x5aa9f5);
+        scene.background = new THREE.Color(id === 'spooky' ? 0x0b0a1f : id === 'snow' ? 0x1b365d : 0x5aa9f5);
       }
     } else {
       scene.environment = null;
-      scene.background = new THREE.Color(id === 'spooky' ? 0x0b0a1f : id === 'snow' ? 0x8ab8e8 : 0x60a5fa);
+      scene.background = new THREE.Color(id === 'spooky' ? 0x0b0a1f : id === 'snow' ? 0x1e3a5f : 0x60a5fa);
     }
 
     scene.fog = new THREE.FogExp2(
-      id === 'spooky' ? 0x0c0a22 : id === 'snow' ? 0xcce0f5 : 0x9bd2ff,
-      id === 'spooky' ? 0.015 : id === 'snow' ? 0.012 : 0.0065
+      id === 'spooky' ? 0x0c0a22 : id === 'snow' ? 0x26446e : 0x9bd2ff,
+      id === 'spooky' ? 0.013 : id === 'snow' ? 0.010 : 0.006
     );
 
     const hemi = new THREE.HemisphereLight(
-      id === 'spooky' ? 0x7c5cff : id === 'snow' ? 0xe0f2fe : 0xdbeafe,
-      id === 'spooky' ? 0x1e1b4b : id === 'snow' ? 0x94a3b8 : 0x334155,
-      id === 'spooky' ? 0.95 : 1.15
+      id === 'spooky' ? 0x7c5cff : id === 'snow' ? 0x93c5fd : 0xdbeafe,
+      id === 'spooky' ? 0x1e1b4b : id === 'snow' ? 0x334155 : 0x334155,
+      id === 'spooky' ? 0.95 : id === 'snow' ? 0.85 : 1.05
     );
     group.add(hemi);
 
     const sun = new THREE.DirectionalLight(
-      id === 'spooky' ? 0xa78bfa : id === 'snow' ? 0xfff1db : 0xfff8e7,
-      id === 'spooky' ? 1.35 : 2.1
+      id === 'spooky' ? 0xa78bfa : id === 'snow' ? 0xffe4b5 : 0xfff8e7,
+      id === 'spooky' ? 1.35 : id === 'snow' ? 1.55 : 1.9
     );
     sun.position.set(28, 42, 20);
     if (quality !== 'low') {
@@ -109,7 +120,7 @@ export class ArenaBuilder {
       mat: THREE.Material,
       accentTrimColor?: number
     ) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      const mesh = trackMesh(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat));
       mesh.position.set(x, y + h / 2, z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -122,7 +133,7 @@ export class ArenaBuilder {
           emissiveIntensity: 1.6,
           roughness: 0.2
         });
-        const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.14, d + 0.08), trimMat);
+        const trim = trackMesh(new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.14, d + 0.08), trimMat));
         trim.position.set(x, y + h - 0.08, z);
         group.add(trim);
       }
@@ -170,7 +181,7 @@ export class ArenaBuilder {
           sw = w / steps;
           sx = x + w / 2 - sw * (i + 0.5);
         }
-        const m = new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), mat);
+        const m = trackMesh(new THREE.Mesh(new THREE.BoxGeometry(sw, sh, sd), mat));
         m.position.set(sx, y + sh / 2, sz);
         m.castShadow = true;
         m.receiveShadow = true;
@@ -191,18 +202,18 @@ export class ArenaBuilder {
     // 2. Ground Plane with Curated PBR Textures
     const groundMat =
       id === 'city'
-        ? this.loader.makePBRMaterial('paving', 18, 18, 0xe2e8f0)
+        ? this.loader.makePBRMaterial('paving', 18, 18, 0xd8e2ee)
         : id === 'snow'
           ? new THREE.MeshStandardMaterial({
-              color: 0xeef6ff,
-              roughness: 0.72,
-              metalness: 0.05,
+              color: 0xdbeafe,
+              roughness: 0.82,
+              metalness: 0.04,
               normalMap: this.loader.loadTiledTexture('./assets/tex/paving_nor.jpg', 14, 14, false),
-              normalScale: new THREE.Vector2(0.25, 0.25)
+              normalScale: new THREE.Vector2(0.32, 0.32)
             })
-          : this.loader.makePBRMaterial('asphalt', 16, 16, 0x7c7fa6);
+          : this.loader.makePBRMaterial('asphalt', 16, 16, 0x6d7098);
 
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(halfSize * 2 + 8, halfSize * 2 + 8), groundMat);
+    const floor = trackMesh(new THREE.Mesh(new THREE.PlaneGeometry(halfSize * 2 + 8, halfSize * 2 + 8), groundMat));
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     group.add(floor);
@@ -214,7 +225,7 @@ export class ArenaBuilder {
         : id === 'snow'
           ? this.loader.makePBRMaterial('wood_deck', 6, 6, 0xcbd5e1)
           : this.loader.makePBRMaterial('concrete', 8, 8, 0x4c1d95);
-    const court = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), courtMat);
+    const court = trackMesh(new THREE.Mesh(new THREE.PlaneGeometry(24, 24), courtMat));
     court.rotation.x = -Math.PI / 2;
     court.position.y = 0.02;
     court.receiveShadow = true;
@@ -344,12 +355,30 @@ export class ArenaBuilder {
       }
     }
 
-    // 6. Curated Theme Props & Scenic Skyline from User's Asset Folders!
+    // 6. Epic Blender 5.2 Neon Esports Archways flanking the center court!
+    try {
+      const { root: archN } = await this.loader.spawnNormalizedGLB('./assets/models/props/neon_arch.glb', 6.4, 0);
+      archN.position.set(0, 0, -14);
+      group.add(archN);
+      const { root: archS } = await this.loader.spawnNormalizedGLB('./assets/models/props/neon_arch.glb', 6.4, Math.PI);
+      archS.position.set(0, 0, 14);
+      group.add(archS);
+    } catch {
+      // ignore
+    }
+
+    // 7. Curated Theme Props & Scenic Skyline from User's Asset Folders!
     await this.placeThemeScenery(id, group, colliders, halfSize);
 
     // 7. Ambient Weather / Atmosphere Particles
     const weatherParticles = this.createWeatherParticles(id, quality === 'low' ? 180 : 600);
-    if (weatherParticles) group.add(weatherParticles);
+    if (weatherParticles) {
+      group.add(weatherParticles);
+      ownedGeos.push(weatherParticles.geometry);
+      const pm = weatherParticles.material as THREE.PointsMaterial;
+      ownedMats.push(pm);
+      if (pm.map) ownedTex.push(pm.map);
+    }
 
     const blueSpawns = [
       new THREE.Vector3(-18, 0.1, -31),
@@ -402,6 +431,16 @@ export class ArenaBuilder {
       }
     };
 
+    const dispose = () => {
+      if (sun.shadow.map) {
+        sun.shadow.map.dispose();
+        sun.shadow.map = null;
+      }
+      for (const g of new Set(ownedGeos)) g.dispose();
+      for (const m of new Set(ownedMats)) m.dispose();
+      for (const t of new Set(ownedTex)) t.dispose();
+    };
+
     scene.add(group);
     return {
       id,
@@ -417,7 +456,8 @@ export class ArenaBuilder {
       ffaSpawns,
       weatherParticles,
       halfSize,
-      ambientTick
+      ambientTick,
+      dispose
     };
   }
 
@@ -485,7 +525,12 @@ export class ArenaBuilder {
       jobs.push(placeGLB('./assets/models/city/prop_lamp.glb', -8, 0, -14, 4.8));
       jobs.push(placeGLB('./assets/models/city/prop_lamp.glb', 8, 0, 14, 4.8));
     } else if (id === 'snow') {
-      // Santa Village winter wonderland arena!
+      // Santa Village magical twilight winter wonderland arena with warm golden lanterns!
+      for (const [lx, lz] of [[-16, -16], [16, -16], [-16, 16], [16, 16]]) {
+        const pt = new THREE.PointLight(0xffb74d, 16, 28);
+        pt.position.set(lx, 7, lz);
+        group.add(pt);
+      }
       jobs.push(placeGLB('./assets/models/snow/station.glb', 0, 0, -halfSize - 9, 13, 0));
       jobs.push(placeGLB('./assets/models/snow/station.glb', 0, 0, halfSize + 9, 13, Math.PI));
       jobs.push(placeGLB('./assets/models/snow/prop_gingerbread_house.glb', -halfSize - 8, 0, -16, 10, Math.PI / 2));

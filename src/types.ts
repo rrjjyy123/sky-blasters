@@ -192,7 +192,7 @@ export interface RoomMeta {
 
 export interface NetEvent {
   id?: string;
-  type: 'shoot' | 'hit' | 'kill';
+  type: 'shoot' | 'hit' | 'kill' | 'chat';
   from: string;
   fromName?: string;
   to?: string;
@@ -200,6 +200,7 @@ export interface NetEvent {
   weapon: number;
   dmg?: number;
   headshot?: boolean;
+  text?: string;
   ox?: number;
   oy?: number;
   oz?: number;
@@ -208,6 +209,21 @@ export interface NetEvent {
   hz?: number;
   ts: number;
 }
+
+export interface RoomSummary {
+  code: string;
+  map: ArenaId;
+  mode: GameMode;
+  playerCount: number;
+  hostName: string;
+}
+
+export const QUICK_EMOTES = [
+  '👍 나이스!',
+  '🔥 가즈아!',
+  '🛡️ 모여라!',
+  '🎉 GG!'
+];
 
 export interface LeaderboardEntry {
   id: string;

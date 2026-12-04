@@ -256,6 +256,51 @@ export class SoundEngine {
     osc.stop(now + 0.17);
   }
 
+  public playUltimate() {
+    const a = this.ensure();
+    if (!a) return;
+    const { ctx, out } = a;
+    const now = ctx.currentTime;
+    [392, 523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      const t = now + i * 0.06;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.22, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      osc.connect(g).connect(out);
+      osc.start(t);
+      osc.stop(t + 0.38);
+    });
+  }
+
+  public playJetpack() {
+    const a = this.ensure();
+    if (!a) return;
+    const { ctx, out } = a;
+    const now = ctx.currentTime;
+    this.noiseBurst(ctx, out, now, 0.22, 1600, 0.2);
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.18);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    osc.connect(g).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.22);
+  }
+
+  public playStep() {
+    const a = this.ensure();
+    if (!a) return;
+    const { ctx, out } = a;
+    const now = ctx.currentTime;
+    this.noiseBurst(ctx, out, now, 0.045, 520, 0.08);
+  }
+
   private noiseBurst(
     ctx: AudioContext,
     out: GainNode,

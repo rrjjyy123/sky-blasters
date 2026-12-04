@@ -30,6 +30,7 @@ export interface CombatTarget {
   height: number;
   root: THREE.Group;
   hpBarFill: THREE.Mesh;
+  disposeVisuals: () => void;
   hitFlash: number;
   // AI fields
   aiWaypoint: THREE.Vector3;
@@ -60,6 +61,9 @@ export class ActorManager {
   private loader: AssetLoader;
   private scene: THREE.Scene;
   public targets = new Map<string, CombatTarget>();
+  private spawningIds = new Set<string>();
+  private latestRemoteIds = new Set<string>();
+  private sessionGen = 0;
 
   constructor(loader: AssetLoader, scene: THREE.Scene) {
     this.loader = loader;
@@ -67,13 +71,21 @@ export class ActorManager {
   }
 
   public clearAll() {
+    this.sessionGen++;
+    this.spawningIds.clear();
+    this.latestRemoteIds.clear();
     for (const t of this.targets.values()) {
-      this.scene.remove(t.root);
+      this.disposeActor(t);
     }
     this.targets.clear();
   }
 
-  private createNameplate(name: string, team: TeamId, isBoss = false): { group: THREE.Group; hpFill: THREE.Mesh } {
+  private disposeActor(t: CombatTarget) {
+    this.scene.remove(t.root);
+    t.disposeVisuals();
+  }
+
+  private createNameplate(name: string, team: TeamId, isBoss = false): { group: THREE.Group; hpFill: THREE.Mesh; dispose: () => void } {
     const group = new THREE.Group();
 
     const canvas = document.createElement('canvas');
@@ -95,28 +107,38 @@ export class ActorManager {
     ctx.fillText(name.slice(0, 12), 128, 32);
 
     const tex = new THREE.CanvasTexture(canvas);
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true, transparent: true }));
+    const spriteMat = new THREE.SpriteMaterial({ map: tex, depthTest: true, transparent: true });
+    const sprite = new THREE.Sprite(spriteMat);
     sprite.scale.set(1.35, 0.34, 1);
     sprite.position.y = 0.26;
     group.add(sprite);
 
-    const bg = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.95, 0.11),
-      new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide })
-    );
+    const bgGeo = new THREE.PlaneGeometry(0.95, 0.11);
+    const bgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide });
+    const bg = new THREE.Mesh(bgGeo, bgMat);
     group.add(bg);
 
-    const hpFill = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.90, 0.07),
-      new THREE.MeshBasicMaterial({
-        color: team === 'blue' ? 0x38bdf8 : isBoss ? 0xfacc15 : 0xf43f5e,
-        side: THREE.DoubleSide
-      })
-    );
+    const hpGeo = new THREE.PlaneGeometry(0.90, 0.07);
+    const hpMat = new THREE.MeshBasicMaterial({
+      color: team === 'blue' ? 0x38bdf8 : isBoss ? 0xfacc15 : 0xf43f5e,
+      side: THREE.DoubleSide
+    });
+    const hpFill = new THREE.Mesh(hpGeo, hpMat);
     hpFill.position.z = 0.01;
     group.add(hpFill);
 
-    return { group, hpFill };
+    return {
+      group,
+      hpFill,
+      dispose: () => {
+        tex.dispose();
+        spriteMat.dispose();
+        bgGeo.dispose();
+        bgMat.dispose();
+        hpGeo.dispose();
+        hpMat.dispose();
+      }
+    };
   }
 
   private async buildActorVisual(
@@ -125,19 +147,20 @@ export class ActorManager {
     name: string,
     team: TeamId,
     isBoss = false
-  ): Promise<{ root: THREE.Group; hpFill: THREE.Mesh }> {
+  ): Promise<{ root: THREE.Group; hpFill: THREE.Mesh; disposeVisuals: () => void }> {
     const root = new THREE.Group();
+    let fallbackGeo: THREE.BufferGeometry | null = null;
+    let fallbackMat: THREE.Material | null = null;
     try {
       const { root: model } = await this.loader.spawnNormalizedGLB(modelUrl, height, 0);
       root.add(model);
     } catch {
-      const body = new THREE.Mesh(
-        new THREE.CapsuleGeometry(0.42, height - 0.85, 6, 12),
-        new THREE.MeshStandardMaterial({
-          color: team === 'blue' ? 0x38bdf8 : 0xf43f5e,
-          roughness: 0.35
-        })
-      );
+      fallbackGeo = new THREE.CapsuleGeometry(0.42, height - 0.85, 6, 12);
+      fallbackMat = new THREE.MeshStandardMaterial({
+        color: team === 'blue' ? 0x38bdf8 : 0xf43f5e,
+        roughness: 0.35
+      });
+      const body = new THREE.Mesh(fallbackGeo, fallbackMat);
       body.position.y = height / 2;
       body.castShadow = true;
       root.add(body);
@@ -145,10 +168,9 @@ export class ActorManager {
 
     // Glowing ground aura ring so targets pop cleanly against every map!
     const ringColor = isBoss ? 0xfacc15 : team === 'blue' ? 0x38bdf8 : 0xf43f5e;
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.55, 0.72, 24),
-      new THREE.MeshBasicMaterial({ color: ringColor, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
-    );
+    const ringGeo = new THREE.RingGeometry(0.55, 0.72, 24);
+    const ringMat = new THREE.MeshBasicMaterial({ color: ringColor, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.05;
     root.add(ring);
@@ -159,7 +181,17 @@ export class ActorManager {
     root.add(plate.group);
 
     this.scene.add(root);
-    return { root, hpFill: plate.hpFill };
+    return {
+      root,
+      hpFill: plate.hpFill,
+      disposeVisuals: () => {
+        plate.dispose();
+        ringGeo.dispose();
+        ringMat.dispose();
+        fallbackGeo?.dispose();
+        fallbackMat?.dispose();
+      }
+    };
   }
 
   public async spawnBots(
@@ -178,7 +210,7 @@ export class ActorManager {
       const sp = spawnPool[i % spawnPool.length].clone();
       const name = BOT_NAMES[i % BOT_NAMES.length];
 
-      const { root, hpFill } = await this.buildActorVisual(skin.model, 1.95, name, team === 'none' ? 'red' : team);
+      const { root, hpFill, disposeVisuals } = await this.buildActorVisual(skin.model, 1.95, name, team === 'none' ? 'red' : team);
       root.position.copy(sp);
 
       this.targets.set(id, {
@@ -201,6 +233,7 @@ export class ActorManager {
         height: 1.95,
         root,
         hpBarFill: hpFill,
+        disposeVisuals,
         hitFlash: 0,
         aiWaypoint: new THREE.Vector3((Math.random() - 0.5) * 44, 0, (Math.random() - 0.5) * 44),
         aiStrafeDir: Math.random() < 0.5 ? -1 : 1,
@@ -229,7 +262,7 @@ export class ActorManager {
       const maxHp = Math.round((tpl.hp + wave * 14) * (isBoss ? 2.6 : 1));
       const height = isBoss ? 3.2 : tpl.height;
       const name = isBoss ? `👑 보스 ${tpl.name}` : tpl.name;
-      const { root, hpFill } = await this.buildActorVisual(tpl.model, height, name, 'red', isBoss);
+      const { root, hpFill, disposeVisuals } = await this.buildActorVisual(tpl.model, height, name, 'red', isBoss);
       root.position.copy(sp);
 
       this.targets.set(id, {
@@ -253,6 +286,7 @@ export class ActorManager {
         height,
         root,
         hpBarFill: hpFill,
+        disposeVisuals,
         hitFlash: 0,
         aiWaypoint: new THREE.Vector3(0, 0, 0),
         aiStrafeDir: Math.random() < 0.5 ? -1 : 1,
@@ -264,50 +298,75 @@ export class ActorManager {
   }
 
   public async syncRemotePlayers(remoteMap: Record<string, PlayerNetState>, localUid: string) {
+    const gen = this.sessionGen;
     const activeIds = new Set<string>();
+    for (const uid of Object.keys(remoteMap)) {
+      if (uid !== localUid) activeIds.add(uid);
+    }
+    this.latestRemoteIds = activeIds;
+
+    // Remove disconnected remote players immediately
+    for (const [id, t] of this.targets.entries()) {
+      if (!t.isBot && !activeIds.has(id)) {
+        this.disposeActor(t);
+        this.targets.delete(id);
+      }
+    }
+
     for (const [uid, st] of Object.entries(remoteMap)) {
       if (uid === localUid) continue;
-      activeIds.add(uid);
       const existing = this.targets.get(uid);
       if (!existing) {
-        const skin = SKINS.find((s) => s.id === st.skin) || SKINS[0];
-        const { root, hpFill } = await this.buildActorVisual(
-          skin.model,
-          1.95,
-          st.name || '플레이어',
-          st.team === 'blue' ? 'blue' : 'red'
-        );
-        root.position.set(st.x, st.y, st.z);
-        this.targets.set(uid, {
-          id: uid,
-          name: st.name || '플레이어',
-          isBot: false,
-          isWaveMob: false,
-          team: st.team,
-          pos: new THREE.Vector3(st.x, st.y, st.z),
-          targetPos: new THREE.Vector3(st.x, st.y, st.z),
-          vel: new THREE.Vector3(),
-          rotY: st.ry,
-          targetRotY: st.ry,
-          hp: st.hp,
-          maxHp: 100,
-          alive: st.alive,
-          respawnTimer: 0,
-          kills: st.kills,
-          deaths: st.deaths,
-          score: st.score,
-          radius: 0.58,
-          height: 1.95,
-          root,
-          hpBarFill: hpFill,
-          hitFlash: 0,
-          aiWaypoint: new THREE.Vector3(),
-          aiStrafeDir: 1,
-          aiStrafeTimer: 1,
-          aiFireCooldown: 1,
-          aiSpeed: 7,
-          skinId: st.skin
-        });
+        if (this.spawningIds.has(uid)) continue;
+        this.spawningIds.add(uid);
+        try {
+          const skin = SKINS.find((s) => s.id === st.skin) || SKINS[0];
+          const { root, hpFill, disposeVisuals } = await this.buildActorVisual(
+            skin.model,
+            1.95,
+            st.name || '플레이어',
+            st.team === 'blue' ? 'blue' : 'red'
+          );
+          if (gen !== this.sessionGen || !this.latestRemoteIds.has(uid) || this.targets.has(uid)) {
+            this.scene.remove(root);
+            disposeVisuals();
+            continue;
+          }
+          root.position.set(st.x, st.y, st.z);
+          this.targets.set(uid, {
+            id: uid,
+            name: st.name || '플레이어',
+            isBot: false,
+            isWaveMob: false,
+            team: st.team,
+            pos: new THREE.Vector3(st.x, st.y, st.z),
+            targetPos: new THREE.Vector3(st.x, st.y, st.z),
+            vel: new THREE.Vector3(),
+            rotY: st.ry,
+            targetRotY: st.ry,
+            hp: st.hp,
+            maxHp: 100,
+            alive: st.alive,
+            respawnTimer: 0,
+            kills: st.kills,
+            deaths: st.deaths,
+            score: st.score,
+            radius: 0.58,
+            height: 1.95,
+            root,
+            hpBarFill: hpFill,
+            disposeVisuals,
+            hitFlash: 0,
+            aiWaypoint: new THREE.Vector3(),
+            aiStrafeDir: 1,
+            aiStrafeTimer: 1,
+            aiFireCooldown: 1,
+            aiSpeed: 7,
+            skinId: st.skin
+          });
+        } finally {
+          this.spawningIds.delete(uid);
+        }
       } else if (!existing.isBot) {
         existing.name = st.name;
         existing.team = st.team;
@@ -318,14 +377,6 @@ export class ActorManager {
         existing.score = st.score;
         existing.targetPos = new THREE.Vector3(st.x, st.y, st.z);
         existing.targetRotY = st.ry;
-      }
-    }
-
-    // Remove disconnected remote players
-    for (const [id, t] of this.targets.entries()) {
-      if (!t.isBot && !activeIds.has(id)) {
-        this.scene.remove(t.root);
-        this.targets.delete(id);
       }
     }
   }
@@ -343,30 +394,65 @@ export class ActorManager {
       if (!t.alive) continue;
       if (mode === 'tdm' && shooterTeam !== 'none' && t.team === shooterTeam) continue;
 
-      // Cylinder/AABB generous arcade hit check (fun & crisp for elementary players!)
+      // Exact 2D XZ ray-circle + Y-slab vertical cylinder intersection (accurate at steep angles & point-blank!)
       const r = t.radius * 1.18;
       const minY = t.pos.y;
       const maxY = t.pos.y + t.height * 1.05;
 
-      // Quick sphere/ray closest point test
-      const center = new THREE.Vector3(t.pos.x, t.pos.y + t.height * 0.52, t.pos.z);
-      const toCenter = new THREE.Vector3().subVectors(center, origin);
-      const proj = toCenter.dot(dir);
-      if (proj < 0.3 || proj > maxDist) continue;
-      if (best && proj >= best.dist) continue;
+      const ox = origin.x - t.pos.x;
+      const oz = origin.z - t.pos.z;
+      const a = dir.x * dir.x + dir.z * dir.z;
+      let tEnter = 0;
+      let tExit = maxDist;
 
-      const closestPt = origin.clone().addScaledVector(dir, proj);
-      const dx = closestPt.x - t.pos.x;
-      const dz = closestPt.z - t.pos.z;
-      const horizDist = Math.hypot(dx, dz);
-
-      if (horizDist <= r && closestPt.y >= minY && closestPt.y <= maxY) {
-        const headThreshold = t.pos.y + t.height * 0.72;
-        const headshot = closestPt.y >= headThreshold;
-        best = { target: t, dist: proj, point: closestPt, headshot };
+      if (a < 1e-6) {
+        if (ox * ox + oz * oz > r * r) continue;
+      } else {
+        const b = 2 * (ox * dir.x + oz * dir.z);
+        const c = ox * ox + oz * oz - r * r;
+        const disc = b * b - 4 * a * c;
+        if (disc < 0) continue;
+        const sqrtD = Math.sqrt(disc);
+        const t0 = (-b - sqrtD) / (2 * a);
+        const t1 = (-b + sqrtD) / (2 * a);
+        if (t1 < 0 || t0 > maxDist) continue;
+        tEnter = Math.max(0, t0);
+        tExit = Math.min(maxDist, t1);
       }
+
+      // Intersect with vertical Y slab [minY, maxY]
+      if (Math.abs(dir.y) < 1e-6) {
+        if (origin.y < minY || origin.y > maxY) continue;
+      } else {
+        let ty0 = (minY - origin.y) / dir.y;
+        let ty1 = (maxY - origin.y) / dir.y;
+        if (ty0 > ty1) [ty0, ty1] = [ty1, ty0];
+        tEnter = Math.max(tEnter, ty0);
+        tExit = Math.min(tExit, ty1);
+        if (tEnter > tExit) continue;
+      }
+
+      if (tEnter < 0 || tEnter > maxDist) continue;
+      if (best && tEnter >= best.dist) continue;
+
+      const hitPt = origin.clone().addScaledVector(dir, tEnter);
+      const headThreshold = t.pos.y + t.height * 0.72;
+      const headshot = hitPt.y >= headThreshold;
+      best = { target: t, dist: tEnter, point: hitPt, headshot };
     }
     return best;
+  }
+
+  public checkSphereHitEnemy(pos: THREE.Vector3, radius: number, shooterTeam: TeamId, mode: GameMode): boolean {
+    for (const t of this.targets.values()) {
+      if (!t.alive) continue;
+      if (mode === 'tdm' && shooterTeam !== 'none' && t.team === shooterTeam) continue;
+      const horiz = Math.hypot(pos.x - t.pos.x, pos.z - t.pos.z);
+      if (horiz <= t.radius + radius && pos.y >= t.pos.y - radius && pos.y <= t.pos.y + t.height + radius) {
+        return true;
+      }
+    }
+    return false;
   }
 
   public update(
@@ -574,7 +660,7 @@ export class ActorManager {
   public removeDeadWaveMobs() {
     for (const [id, t] of this.targets.entries()) {
       if (t.isWaveMob && !t.alive) {
-        this.scene.remove(t.root);
+        this.disposeActor(t);
         this.targets.delete(id);
       }
     }

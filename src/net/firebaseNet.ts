@@ -22,7 +22,8 @@ import type {
   LeaderboardEntry,
   NetEvent,
   PlayerNetState,
-  RoomMeta
+  RoomMeta,
+  RoomSummary
 } from '../types';
 
 const FIREBASE_CONFIG = {
@@ -132,24 +133,45 @@ export class FirebaseNet {
   public async joinRoom(
     rawCode: string,
     initialPlayer: PlayerNetState
-  ): Promise<{ ok: boolean; meta?: RoomMeta; error?: string }> {
+  ): Promise<{ ok: boolean; meta?: RoomMeta; assignedTeam?: 'blue' | 'red' | 'none'; error?: string }> {
     if (!this.db) return { ok: false, error: 'Firebase 서버에 연결되지 않았습니다.' };
     const code = rawCode.trim().toUpperCase();
     if (code.length !== 4) return { ok: false, error: '방 코드는 4자리입니다.' };
 
     await this.leaveRoom();
     try {
-      const snap = await get(ref(this.db, `rooms/${code}/meta`));
-      if (!snap.exists()) {
+      const snap = await get(ref(this.db, `rooms/${code}`));
+      if (!snap.exists() || !snap.val()?.meta) {
         return { ok: false, error: `방 코드 [${code}]를 찾을 수 없습니다.` };
       }
-      const meta = snap.val() as RoomMeta;
+      const roomVal = snap.val();
+      const meta = roomVal.meta as RoomMeta;
       this.isHost = meta.hostId === this.uid;
-      await this.attachRoom(code, initialPlayer);
-      return { ok: true, meta };
+
+      // Auto-balance TDM teams when joining an existing room!
+      let assignedTeam: 'blue' | 'red' | 'none' = meta.mode === 'tdm' ? 'blue' : 'none';
+      if (meta.mode === 'tdm') {
+        const existing = roomVal.players ? Object.values(roomVal.players as Record<string, PlayerNetState>) : [];
+        const blueCnt = existing.filter((p) => p.team === 'blue').length;
+        const redCnt = existing.filter((p) => p.team === 'red').length;
+        assignedTeam = redCnt < blueCnt ? 'red' : 'blue';
+      }
+
+      await this.attachRoom(code, { ...initialPlayer, team: assignedTeam });
+      return { ok: true, meta, assignedTeam };
     } catch (e) {
       console.warn('Join room failed:', e);
       return { ok: false, error: '방 입장에 실패했습니다.' };
+    }
+  }
+
+  public promoteHostIfNeeded(players: Record<string, PlayerNetState>, currentHostId: string) {
+    if (!this.db || !this.roomCode) return;
+    if (players[currentHostId]) return;
+    const activeUids = Object.keys(players).sort();
+    if (activeUids.length > 0 && activeUids[0] === this.uid) {
+      this.isHost = true;
+      update(ref(this.db, `rooms/${this.roomCode}/meta`), { hostId: this.uid }).catch(() => {});
     }
   }
 
@@ -184,6 +206,34 @@ export class FirebaseNet {
     });
 
     this.unsubs.push(u1, u2, u3);
+  }
+
+  public async listOpenRooms(): Promise<RoomSummary[]> {
+    if (!this.db) return [];
+    try {
+      const snap = await get(ref(this.db, 'rooms'));
+      if (!snap.exists()) return [];
+      const out: RoomSummary[] = [];
+      const now = Date.now();
+      snap.forEach((child) => {
+        const val = child.val();
+        if (!val?.meta) return;
+        const players = val.players ? Object.values(val.players as Record<string, PlayerNetState>) : [];
+        const activePlayers = players.filter((p) => now - (p.ts || 0) < 120000);
+        if (activePlayers.length === 0) return;
+        const host = activePlayers.find((p) => p.uid === val.meta.hostId) || activePlayers[0];
+        out.push({
+          code: child.key || '',
+          map: val.meta.map || 'city',
+          mode: val.meta.mode || 'tdm',
+          playerCount: activePlayers.length,
+          hostName: host?.name || '파일럿'
+        });
+      });
+      return out.slice(0, 6);
+    } catch {
+      return [];
+    }
   }
 
   public async leaveRoom() {

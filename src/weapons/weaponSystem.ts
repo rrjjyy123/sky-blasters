@@ -16,6 +16,13 @@ interface SparkParticle {
   maxLife: number;
 }
 
+interface ShockwaveRing {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  maxScale: number;
+}
+
 export interface BouncyOrb {
   mesh: THREE.Mesh;
   pos: THREE.Vector3;
@@ -52,10 +59,12 @@ export class WeaponSystem {
 
   private tracers: TracerBeam[] = [];
   private sparks: SparkParticle[] = [];
+  private shockwaves: ShockwaveRing[] = [];
   public orbs: BouncyOrb[] = [];
 
   private sparkGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
   private orbGeo = new THREE.SphereGeometry(0.22, 14, 14);
+  private ringGeo = new THREE.RingGeometry(0.3, 0.55, 24);
 
   constructor(loader: AssetLoader, worldScene: THREE.Scene) {
     this.loader = loader;
@@ -125,6 +134,30 @@ export class WeaponSystem {
     this.reloadProgress = 0;
   }
 
+  public clearEffects() {
+    for (const tr of this.tracers) {
+      this.worldScene.remove(tr.mesh);
+      tr.mesh.geometry.dispose();
+      (tr.mesh.material as THREE.Material).dispose();
+    }
+    this.tracers = [];
+    for (const sp of this.sparks) {
+      this.worldScene.remove(sp.mesh);
+      (sp.mesh.material as THREE.Material).dispose();
+    }
+    this.sparks = [];
+    for (const orb of this.orbs) {
+      this.worldScene.remove(orb.mesh);
+      (orb.mesh.material as THREE.Material).dispose();
+    }
+    this.orbs = [];
+    for (const sw of this.shockwaves) {
+      this.worldScene.remove(sw.mesh);
+      (sw.mesh.material as THREE.Material).dispose();
+    }
+    this.shockwaves = [];
+  }
+
   public switchWeapon(index: number) {
     if (index < 0 || index >= WEAPONS.length || index === this.currentIndex) return;
     this.currentIndex = index;
@@ -150,26 +183,44 @@ export class WeaponSystem {
     return !this.reloading && this.fireCooldown <= 0 && this.ammo[this.currentIndex] > 0;
   }
 
-  public consumeShot(): boolean {
+  public consumeShot(overdrive = false): boolean {
     if (!this.canFire()) return false;
     const def = this.currentWeapon;
-    this.ammo[this.currentIndex]--;
-    this.fireCooldown = 1 / def.fireRate;
+    if (!overdrive) {
+      this.ammo[this.currentIndex]--;
+    }
+    this.fireCooldown = (1 / def.fireRate) * (overdrive ? 0.55 : 1.0);
     this.recoilZ = Math.min(0.18, this.recoilZ + def.recoilKick);
     this.recoilPitch = Math.min(0.24, this.recoilPitch + def.recoilKick * 1.4);
 
     // Muzzle flash burst
-    (this.muzzleFlashMesh.material as THREE.MeshBasicMaterial).color.setHex(def.color);
+    const flashColor = overdrive ? 0xfacc15 : def.color;
+    (this.muzzleFlashMesh.material as THREE.MeshBasicMaterial).color.setHex(flashColor);
     (this.muzzleFlashMesh.material as THREE.MeshBasicMaterial).opacity = 0.95;
     this.muzzleFlashMesh.scale.setScalar(0.8 + Math.random() * 0.6);
     this.muzzleFlashMesh.rotation.z = Math.random() * Math.PI;
-    this.muzzleLight.color.setHex(def.color);
+    this.muzzleLight.color.setHex(flashColor);
     this.muzzleLight.intensity = 6.5;
 
-    if (this.ammo[this.currentIndex] === 0) {
+    if (!overdrive && this.ammo[this.currentIndex] === 0) {
       this.startReload();
     }
     return true;
+  }
+
+  public spawnShockwave(point: THREE.Vector3, colorHex: number, maxScale = 4.5) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false
+    });
+    const mesh = new THREE.Mesh(this.ringGeo, mat);
+    mesh.position.copy(point);
+    mesh.rotation.x = -Math.PI / 2;
+    this.worldScene.add(mesh);
+    this.shockwaves.push({ mesh, life: 0.35, maxLife: 0.35, maxScale });
   }
 
   public getMuzzleWorldPosition(mainCamera: THREE.Camera): THREE.Vector3 {
@@ -243,7 +294,8 @@ export class WeaponSystem {
     isGrounded: boolean,
     isAds: boolean,
     colliders: AABB[],
-    onOrbExplode: (orb: BouncyOrb) => void
+    onOrbExplode: (orb: BouncyOrb) => void,
+    checkOrbDirectHit?: (pos: THREE.Vector3) => boolean
   ) {
     if (this.fireCooldown > 0) this.fireCooldown -= dt;
 
@@ -350,9 +402,9 @@ export class WeaponSystem {
       const stepLen = step.length();
       const dir = stepLen > 0.0001 ? step.clone().divideScalar(stepLen) : new THREE.Vector3(0, -1, 0);
 
-      const hit = raycastColliders(orb.pos, dir, stepLen + 0.25, colliders);
+      const hit = raycastColliders(orb.pos, dir, stepLen + 0.22, colliders);
       if (hit) {
-        orb.pos.copy(hit.point).addScaledVector(hit.normal, 0.24);
+        orb.pos.copy(hit.point).addScaledVector(hit.normal, 0.26);
         if (orb.bouncesLeft > 0) {
           orb.bouncesLeft--;
           orb.vel.reflect(hit.normal).multiplyScalar(0.76);
@@ -363,14 +415,33 @@ export class WeaponSystem {
       } else {
         orb.pos.add(step);
       }
+      if (orb.life > 0 && checkOrbDirectHit && checkOrbDirectHit(orb.pos)) {
+        orb.life = 0;
+      }
       orb.mesh.position.copy(orb.pos);
 
       if (orb.life <= 0) {
         onOrbExplode(orb);
         this.spawnSparks(orb.pos, 0x76ff2a, 24, 1.8);
+        this.spawnShockwave(orb.pos, 0x76ff2a, 7.2);
         this.worldScene.remove(orb.mesh);
         (orb.mesh.material as THREE.Material).dispose();
         this.orbs.splice(i, 1);
+      }
+    }
+
+    // Update Expanding Shockwave Rings
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.life -= dt;
+      if (sw.life <= 0) {
+        this.worldScene.remove(sw.mesh);
+        (sw.mesh.material as THREE.Material).dispose();
+        this.shockwaves.splice(i, 1);
+      } else {
+        const p = 1 - sw.life / sw.maxLife;
+        sw.mesh.scale.setScalar(0.5 + p * sw.maxScale);
+        (sw.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.85;
       }
     }
   }

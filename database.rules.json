@@ -1,11 +1,12 @@
 {
   "rules": {
     "rooms": {
+      ".read": true,
       "$roomId": {
         ".read": true,
         ".write": true,
         "meta": {
-          ".validate": "newData.hasChildren(['hostId', 'map', 'mode'])"
+          ".validate": "!newData.exists() || newData.hasChildren(['hostId', 'map', 'mode'])"
         },
         "players": {
           "$uid": {
@@ -21,6 +22,7 @@
     },
     "leaderboard": {
       ".read": true,
+      ".indexOn": ["score"],
       "$entryId": {
         ".write": true,
         ".validate": "!newData.exists() || (newData.hasChildren(['name', 'score']) && newData.child('name').isString() && newData.child('name').val().length <= 18 && newData.child('score').isNumber() && newData.child('score').val() >= 0 && newData.child('score').val() <= 999999)"

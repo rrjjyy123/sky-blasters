@@ -1,6 +1,7 @@
 import './styles.css';
 import * as THREE from 'three';
 import {
+  QUICK_EMOTES,
   RANDOM_NICKS,
   SKINS,
   WEAPONS,
@@ -36,6 +37,9 @@ class SkyBlastersGame {
   private net: FirebaseNet;
 
   private arena: ArenaData | null = null;
+  private arenaLoadToken = 0;
+  private currentRoomHostId = '';
+  private assignedRoomTeam: TeamId | null = null;
   private lobbyHeroGroup = new THREE.Group();
   private lobbyPedestal = new THREE.Group();
   private lobbyOrbitAngle = 0;
@@ -82,6 +86,17 @@ class SkyBlastersGame {
   private readonly shieldSkillMaxCd = 11.0;
   private shieldSkillActiveTime = 0;
   private jumpPadLock = 0;
+  private doubleJumpReady = true;
+  private spaceWasDown = false;
+  private ultCharge = 0; // 0..100
+  private overdriveTime = 0; // 7s golden hyper overdrive!
+  private stepTimer = 0;
+
+  // Touch / Tablet virtual joystick
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchFiring = false;
+  private touchMode = false;
 
   // Match state
   private matchRemainingSec = 180;
@@ -134,6 +149,7 @@ class SkyBlastersGame {
     this.setupLobbyPedestal();
     this.bindUI();
     this.bindInput();
+    this.bindTouchControls();
     this.boot();
 
     // Expose clean read-only state hook for verification
@@ -171,6 +187,15 @@ class SkyBlastersGame {
     txt.textContent = '캐릭터 프리뷰 & 명예의 전당 동기화 중...';
     await this.refreshLobbyHeroPreview();
     this.refreshLeaderboard();
+    this.refreshOpenRooms();
+
+    // Auto-fill invite ?room=XXXX from share link!
+    const params = new URLSearchParams(window.location.search);
+    const inviteRoom = params.get('room');
+    if (inviteRoom && inviteRoom.trim().length === 4) {
+      const inp = document.getElementById('input-room-code') as HTMLInputElement;
+      inp.value = inviteRoom.trim().toUpperCase();
+    }
 
     bar.style.width = '100%';
     txt.textContent = '준비 완료!';
@@ -208,7 +233,7 @@ class SkyBlastersGame {
     spot.position.set(1.5, 3.2, 2.2);
 
     this.lobbyPedestal.add(base, ring, spot, this.lobbyHeroGroup);
-    this.lobbyPedestal.position.set(0, 3.2, 0); // Perched right on the central high-ground platform!
+    this.lobbyPedestal.position.set(0, 3.22, 0); // Perched cleanly on the central high-ground platform!
     this.scene.add(this.lobbyPedestal);
   }
 
@@ -235,11 +260,19 @@ class SkyBlastersGame {
   }
 
   private async loadArena(id: ArenaId) {
+    const token = ++this.arenaLoadToken;
     if (this.arena) {
+      this.arena.dispose();
       this.scene.remove(this.arena.group);
       this.arena = null;
     }
-    this.arena = await this.arenaBuilder.buildArena(id, this.scene, this.quality);
+    const built = await this.arenaBuilder.buildArena(id, this.scene, this.quality);
+    if (token !== this.arenaLoadToken) {
+      built.dispose();
+      this.scene.remove(built.group);
+      return;
+    }
+    this.arena = built;
   }
 
   private applyQuality(q: QualityPreset) {
@@ -254,12 +287,59 @@ class SkyBlastersGame {
     pill.classList.toggle('online', online);
     pill.classList.toggle('offline', !online);
     txt.textContent = online ? 'Firebase 실시간 서버 연결됨' : '오프라인 솔로 모드';
-    if (online) this.refreshLeaderboard();
+    if (online) {
+      this.refreshLeaderboard();
+      this.refreshOpenRooms();
+    }
   }
 
   private async refreshLeaderboard() {
     const entries = await this.net.fetchLeaderboard();
     this.hud.renderLeaderboard(entries);
+  }
+
+  private async refreshOpenRooms() {
+    const rooms = await this.net.listOpenRooms();
+    this.hud.renderOpenRooms(rooms, (code) => this.joinRoomByCode(code));
+  }
+
+  private async joinRoomByCode(code: string) {
+    this.sound.unlock();
+    const res = await this.net.joinRoom(code, this.buildLocalNetState());
+    if (!res.ok || !res.meta) {
+      alert(res.error || '방 입장에 실패했습니다.');
+      return;
+    }
+    this.selectedArena = res.meta.map;
+    this.selectedMode = res.meta.mode;
+    this.botCount = res.meta.botCount;
+    this.currentRoomHostId = res.meta.hostId;
+    this.assignedRoomTeam = res.assignedTeam || (res.meta.mode === 'tdm' ? 'blue' : 'none');
+    await this.loadArena(this.selectedArena);
+    this.startMatch();
+  }
+
+  private sendQuickEmote(index: number) {
+    const text = QUICK_EMOTES[index];
+    if (!text) return;
+    this.hud.pushQuickChat(this.nickname, text);
+    this.sound.playPickup();
+    this.net.sendEvent({
+      type: 'chat',
+      from: this.net.uid,
+      fromName: this.nickname,
+      weapon: this.weapons.currentIndex,
+      text
+    });
+  }
+
+  private copyInviteLink() {
+    const code = this.net.roomCode;
+    const url = code
+      ? `${window.location.origin}${window.location.pathname}?room=${code}`
+      : window.location.href;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    this.hud.showStreakBanner(code ? `🔗 방 [${code}] 초대링크 복사됨!` : '🔗 게임 링크 복사됨!');
   }
 
   private bindUI() {
@@ -385,6 +465,7 @@ class SkyBlastersGame {
     // Create Multiplayer Room (Firebase RTDB)
     document.getElementById('btn-create-room')!.addEventListener('click', async () => {
       this.sound.unlock();
+      this.assignedRoomTeam = this.selectedMode === 'tdm' ? 'blue' : 'none';
       const code = await this.net.createRoom(
         this.selectedArena,
         this.selectedMode,
@@ -395,30 +476,41 @@ class SkyBlastersGame {
         alert('Firebase 방 생성에 실패했습니다. 네트워크 연결을 확인해 주세요.');
         return;
       }
+      this.currentRoomHostId = this.net.uid;
       document.getElementById('room-lobby-status')!.classList.remove('hidden');
       document.getElementById('lobby-room-code')!.textContent = code;
       this.startMatch();
+      this.copyInviteLink();
+      this.hud.showStreakBanner(`🏠 방 코드 [${code}] 생성! 친구에게 알려주세요!`);
     });
 
     // Join Multiplayer Room
     document.getElementById('btn-join-room')!.addEventListener('click', async () => {
-      this.sound.unlock();
       const input = document.getElementById('input-room-code') as HTMLInputElement;
-      const res = await this.net.joinRoom(input.value, this.buildLocalNetState());
-      if (!res.ok || !res.meta) {
-        alert(res.error || '방 입장에 실패했습니다.');
-        return;
-      }
-      this.selectedArena = res.meta.map;
-      this.selectedMode = res.meta.mode;
-      this.botCount = res.meta.botCount;
-      await this.loadArena(this.selectedArena);
-      this.startMatch();
+      await this.joinRoomByCode(input.value);
     });
 
-    document.getElementById('btn-copy-code')!.addEventListener('click', () => {
-      const code = this.net.roomCode || '';
-      if (code) navigator.clipboard?.writeText(code).catch(() => {});
+    document.getElementById('btn-refresh-rooms')!.addEventListener('click', () => {
+      this.refreshOpenRooms();
+    });
+
+    document.getElementById('btn-copy-code')!.addEventListener('click', () => this.copyInviteLink());
+    document.getElementById('btn-copy-link')!.addEventListener('click', () => this.copyInviteLink());
+
+    document.querySelectorAll<HTMLButtonElement>('.emote-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.sendQuickEmote(Number(btn.dataset.emote || 0));
+      });
+    });
+
+    const touchToggle = document.getElementById('pause-touch-toggle') as HTMLInputElement;
+    const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    this.touchMode = isTouchDevice;
+    touchToggle.checked = this.touchMode;
+    document.getElementById('touch-controls')!.classList.toggle('hidden', !this.touchMode);
+    touchToggle.addEventListener('change', () => {
+      this.touchMode = touchToggle.checked;
+      document.getElementById('touch-controls')!.classList.toggle('hidden', !this.touchMode);
     });
 
     // Pause / End buttons
@@ -440,7 +532,8 @@ class SkyBlastersGame {
 
     document.addEventListener('pointerlockchange', () => {
       this.pointerLocked = document.pointerLockElement === this.canvas;
-      if (!this.pointerLocked && this.appState === 'playing') {
+      this.updateClickToAimPrompt();
+      if (!this.pointerLocked && this.appState === 'playing' && !this.touchMode) {
         this.pauseGame();
       }
     });
@@ -461,6 +554,13 @@ class SkyBlastersGame {
       }
       if (e.code === 'KeyE') {
         this.triggerEnergyShield();
+      }
+      if (e.code === 'KeyQ') {
+        this.triggerOverdrive();
+      }
+      if (e.code === 'F1' || e.code === 'F2' || e.code === 'F3' || e.code === 'F4') {
+        e.preventDefault();
+        this.sendQuickEmote(Number(e.code.slice(1)) - 1);
       }
       if (e.code === 'Tab') {
         e.preventDefault();
@@ -484,7 +584,7 @@ class SkyBlastersGame {
     });
 
     window.addEventListener('mousedown', (e) => {
-      if (this.appState !== 'playing') return;
+      if (this.appState !== 'playing' || this.touchMode) return;
       if (!this.pointerLocked) {
         this.requestLockSafe();
         return;
@@ -512,6 +612,98 @@ class SkyBlastersGame {
     });
   }
 
+  private bindTouchControls() {
+    const moveZone = document.getElementById('touch-move-zone')!;
+    const knob = document.getElementById('joy-knob')!;
+    let moveTouchId: number | null = null;
+    let originX = 0;
+    let originY = 0;
+
+    moveZone.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches[0];
+      moveTouchId = t.identifier;
+      originX = t.clientX;
+      originY = t.clientY;
+    }, { passive: true });
+    moveZone.addEventListener('touchmove', (e) => {
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier !== moveTouchId) continue;
+        const dx = THREE.MathUtils.clamp(t.clientX - originX, -42, 42);
+        const dy = THREE.MathUtils.clamp(t.clientY - originY, -42, 42);
+        knob.style.transform = `translate(${dx}px, ${dy}px)`;
+        this.touchMoveX = dx / 42;
+        this.touchMoveY = -dy / 42;
+      }
+    }, { passive: true });
+    const resetJoy = () => {
+      moveTouchId = null;
+      this.touchMoveX = 0;
+      this.touchMoveY = 0;
+      knob.style.transform = 'translate(0px, 0px)';
+    };
+    moveZone.addEventListener('touchend', resetJoy);
+    moveZone.addEventListener('touchcancel', resetJoy);
+
+    const lookZone = document.getElementById('touch-look-zone')!;
+    let lookTouchId: number | null = null;
+    let lastLX = 0;
+    let lastLY = 0;
+    lookZone.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches[0];
+      lookTouchId = t.identifier;
+      lastLX = t.clientX;
+      lastLY = t.clientY;
+    }, { passive: true });
+    lookZone.addEventListener('touchmove', (e) => {
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier !== lookTouchId) continue;
+        const dx = t.clientX - lastLX;
+        const dy = t.clientY - lastLY;
+        lastLX = t.clientX;
+        lastLY = t.clientY;
+        this.playerYaw -= dx * 0.0045 * this.sensitivity;
+        this.playerPitch = THREE.MathUtils.clamp(this.playerPitch - dy * 0.0045 * this.sensitivity, -1.42, 1.42);
+      }
+    }, { passive: true });
+    lookZone.addEventListener('touchend', () => { lookTouchId = null; });
+    lookZone.addEventListener('touchcancel', () => { lookTouchId = null; });
+
+    const fireBtn = document.getElementById('t-fire')!;
+    fireBtn.addEventListener('touchstart', () => { this.touchFiring = true; this.tryFire(); }, { passive: true });
+    fireBtn.addEventListener('touchend', () => { this.touchFiring = false; });
+    fireBtn.addEventListener('touchcancel', () => { this.touchFiring = false; });
+    document.getElementById('t-pause')!.addEventListener('touchstart', () => this.pauseGame(), { passive: true });
+    document.getElementById('t-pause')!.addEventListener('click', () => this.pauseGame());
+    document.getElementById('t-jump')!.addEventListener('touchstart', () => this.triggerJumpOrJetpack(), { passive: true });
+    document.getElementById('t-dash')!.addEventListener('touchstart', () => this.triggerDash(), { passive: true });
+    document.getElementById('t-shield')!.addEventListener('touchstart', () => this.triggerEnergyShield(), { passive: true });
+    document.getElementById('t-ult')!.addEventListener('touchstart', () => this.triggerOverdrive(), { passive: true });
+    document.getElementById('t-ads')!.addEventListener('touchstart', () => {
+      this.mouseDownRight = !this.mouseDownRight;
+    }, { passive: true });
+    document.getElementById('t-reload')!.addEventListener('touchstart', () => {
+      if (this.weapons.startReload()) this.sound.playReload();
+    }, { passive: true });
+    document.getElementById('t-swap')!.addEventListener('touchstart', () => {
+      this.weapons.switchWeapon((this.weapons.currentIndex + 1) % WEAPONS.length);
+    }, { passive: true });
+  }
+
+  private updateClickToAimPrompt() {
+    const el = document.getElementById('click-to-aim');
+    if (!el) return;
+    const show = this.appState === 'playing' && !this.pointerLocked && !this.touchMode;
+    el.classList.toggle('hidden', !show);
+  }
+
+  private syncCameraTransform() {
+    const sx = (Math.random() - 0.5) * this.cameraShake * 0.18;
+    const sy = (Math.random() - 0.5) * this.cameraShake * 0.18;
+    this.camera.position.set(this.playerPos.x + sx, this.playerPos.y + 1.62 + sy, this.playerPos.z);
+    this.camera.rotation.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    this.camera.updateMatrixWorld(true);
+  }
+
   private async startMatch() {
     if (!this.arena) await this.loadArena(this.selectedArena);
     this.lobbyPedestal.visible = false;
@@ -526,10 +718,18 @@ class SkyBlastersGame {
     this.currentWave = 1;
     this.waveCooldown = 0;
     this.matchRemainingSec = this.selectedMode === 'wave' ? 300 : 180;
-    this.playerTeam = this.selectedMode === 'tdm' ? 'blue' : 'none';
+    this.playerTeam =
+      this.selectedMode === 'tdm'
+        ? this.assignedRoomTeam === 'red'
+          ? 'red'
+          : 'blue'
+        : 'none';
     this.dashCooldown = 0;
     this.shieldSkillCooldown = 0;
     this.shieldSkillActiveTime = 0;
+    this.ultCharge = 25;
+    this.overdriveTime = 0;
+    this.weapons.clearEffects();
     this.weapons.resetAllAmmo();
     this.weapons.switchWeapon(0);
 
@@ -563,21 +763,29 @@ class SkyBlastersGame {
     this.sound.playBgm(this.selectedArena);
     this.net.pushPlayerState(this.buildLocalNetState(), true);
 
-    this.requestLockSafe();
+    if (!this.touchMode) {
+      this.requestLockSafe();
+    }
+    this.updateClickToAimPrompt();
   }
 
   private pauseGame() {
     this.appState = 'paused';
     this.mouseDownLeft = false;
     this.mouseDownRight = false;
+    this.touchFiring = false;
     this.keys.clear();
+    this.updateClickToAimPrompt();
     document.getElementById('pause-overlay')!.classList.remove('hidden');
   }
 
   private resumeGame() {
     this.appState = 'playing';
     document.getElementById('pause-overlay')!.classList.add('hidden');
-    this.requestLockSafe();
+    if (!this.touchMode) {
+      this.requestLockSafe();
+    }
+    this.updateClickToAimPrompt();
   }
 
   private async returnToLobby() {
@@ -585,11 +793,15 @@ class SkyBlastersGame {
     this.appState = 'lobby';
     this.mouseDownLeft = false;
     this.mouseDownRight = false;
+    this.touchFiring = false;
     this.keys.clear();
+    this.assignedRoomTeam = null;
     this.sound.stopBgm();
     await this.net.leaveRoom();
     this.actors.clearAll();
+    this.weapons.clearEffects();
     this.lobbyPedestal.visible = true;
+    this.updateClickToAimPrompt();
 
     document.getElementById('hud')!.classList.add('hidden');
     document.getElementById('pause-overlay')!.classList.add('hidden');
@@ -620,15 +832,19 @@ class SkyBlastersGame {
         .map((t) => ({ name: t.name, score: t.score, kills: t.kills }))
     ].sort((a, b) => b.score - a.score);
 
-    document.getElementById('end-rankings')!.innerHTML = all
-      .slice(0, 6)
-      .map(
-        (r, i) => `<div class="end-rank-row">
-          <span>#${i + 1} ${r.name}</span>
-          <span>${r.kills}킬 · ${r.score}점</span>
-        </div>`
-      )
-      .join('');
+    const rankBox = document.getElementById('end-rankings')!;
+    rankBox.innerHTML = '';
+    for (let i = 0; i < Math.min(6, all.length); i++) {
+      const r = all[i];
+      const row = document.createElement('div');
+      row.className = 'end-rank-row';
+      const left = document.createElement('span');
+      left.textContent = `#${i + 1} ${r.name}`;
+      const right = document.createElement('span');
+      right.textContent = `${r.kills}킬 · ${r.score}점`;
+      row.append(left, right);
+      rankBox.appendChild(row);
+    }
 
     document.getElementById('match-end-overlay')!.classList.remove('hidden');
     this.sound.playKill();
@@ -682,11 +898,39 @@ class SkyBlastersGame {
     this.sound.playPickup();
   }
 
+  private triggerOverdrive() {
+    if (!this.playerAlive || this.ultCharge < 100 || this.overdriveTime > 0) return;
+    this.ultCharge = 0;
+    this.overdriveTime = 7.0;
+    this.playerShield = this.playerMaxShield;
+    this.weapons.resetAllAmmo();
+    this.sound.playUltimate();
+    this.weapons.spawnShockwave(this.playerPos.clone().add(new THREE.Vector3(0, 0.4, 0)), 0xfacc15, 7.5);
+    this.hud.showStreakBanner('⚡ HYPER OVERDRIVE 발동!');
+  }
+
+  private triggerJumpOrJetpack() {
+    if (!this.playerAlive) return;
+    if (this.playerGrounded) {
+      this.playerVel.y = 10.8;
+      this.playerGrounded = false;
+      this.doubleJumpReady = true;
+    } else if (this.doubleJumpReady) {
+      this.playerVel.y = 11.2;
+      this.doubleJumpReady = false;
+      this.sound.playJetpack();
+      this.weapons.spawnShockwave(this.playerPos.clone().add(new THREE.Vector3(0, 0.2, 0)), 0x00f0ff, 2.5);
+    }
+  }
+
   private tryFire() {
     if (!this.playerAlive || !this.arena) return;
-    if (!this.weapons.consumeShot()) return;
+    const isOverdrive = this.overdriveTime > 0;
+    if (!this.weapons.consumeShot(isOverdrive)) return;
 
+    this.syncCameraTransform();
     const def = this.weapons.currentWeapon;
+    const tracerColor = isOverdrive ? 0xfacc15 : def.color;
     this.sound.playShoot(def.id);
     this.cameraShake = Math.min(0.35, this.cameraShake + def.recoilKick * 0.7);
     this.playerPitch = Math.min(1.42, this.playerPitch + def.recoilKick * 0.14);
@@ -694,10 +938,12 @@ class SkyBlastersGame {
     const origin = this.camera.position.clone();
     const muzzle = this.weapons.getMuzzleWorldPosition(this.camera);
 
-    // Bouncy Launcher shoots a physical bouncing orb!
+    // Bouncy Launcher shoots a physical bouncing orb (clamped so it never spawns inside walls)!
     if (def.projectileSpeed) {
       const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-      this.weapons.spawnBouncyOrb(origin.clone().addScaledVector(forward, 0.75), forward, this.net.uid, def);
+      const closeWall = raycastColliders(origin, forward, 0.9, this.arena.colliders);
+      const spawnDist = Math.max(0.22, Math.min(0.75, (closeWall?.dist ?? 0.9) - 0.28));
+      this.weapons.spawnBouncyOrb(origin.clone().addScaledVector(forward, spawnDist), forward, this.net.uid, def);
       this.net.sendEvent({
         type: 'shoot',
         from: this.net.uid,
@@ -731,18 +977,18 @@ class SkyBlastersGame {
 
       if (actorHit) {
         lastEnd = actorHit.point;
-        this.weapons.spawnTracer(muzzle, actorHit.point, def.color, def.key === 'sniper' ? 0.055 : 0.028);
-        this.weapons.spawnSparks(actorHit.point, actorHit.headshot ? 0xfacc15 : def.color, actorHit.headshot ? 14 : 8);
+        this.weapons.spawnTracer(muzzle, actorHit.point, tracerColor, def.key === 'sniper' ? 0.055 : 0.028);
+        this.weapons.spawnSparks(actorHit.point, actorHit.headshot ? 0xfacc15 : tracerColor, actorHit.headshot ? 14 : 8);
 
-        const dmg = Math.round(def.damage * (actorHit.headshot ? def.headshotMult : 1));
+        const dmg = Math.round(def.damage * (actorHit.headshot ? def.headshotMult : 1) * (isOverdrive ? 1.25 : 1));
         this.applyDamageToTarget(actorHit.target, dmg, actorHit.headshot, actorHit.point, def.id);
       } else if (wallHit) {
         lastEnd = wallHit.point;
-        this.weapons.spawnTracer(muzzle, wallHit.point, def.color, def.key === 'sniper' ? 0.055 : 0.026);
-        this.weapons.spawnSparks(wallHit.point, def.color, 5, 0.7);
+        this.weapons.spawnTracer(muzzle, wallHit.point, tracerColor, def.key === 'sniper' ? 0.055 : 0.026);
+        this.weapons.spawnSparks(wallHit.point, tracerColor, 5, 0.7);
       } else {
         lastEnd = origin.clone().addScaledVector(dir, 90);
-        this.weapons.spawnTracer(muzzle, lastEnd, def.color, def.key === 'sniper' ? 0.055 : 0.026);
+        this.weapons.spawnTracer(muzzle, lastEnd, tracerColor, def.key === 'sniper' ? 0.055 : 0.026);
       }
     }
 
@@ -798,6 +1044,9 @@ class SkyBlastersGame {
     this.hud.flashHitmarker(headshot);
     this.hud.showFloatingDamage(hitPoint, this.camera, dmg, headshot);
     target.hitFlash = 1.0;
+    if (this.overdriveTime <= 0) {
+      this.ultCharge = Math.min(100, this.ultCharge + (headshot ? 14 : 7));
+    }
 
     if (!target.isBot) {
       // Remote real player: transmit hit event over Firebase RTDB
@@ -830,11 +1079,16 @@ class SkyBlastersGame {
     this.sound.playKill();
     this.playerKills++;
     this.playerScore += baseScore + (headshot ? 40 : 0);
+    if (this.overdriveTime <= 0) {
+      this.ultCharge = Math.min(100, this.ultCharge + 22);
+    }
 
     if (this.selectedMode === 'tdm') {
-      this.blueScore++;
+      if (this.playerTeam === 'red') this.redScore++;
+      else this.blueScore++;
       this.net.updateRoomScores(this.blueScore, this.redScore);
-      if (this.blueScore >= 25) this.endMatch('🎉 BLUE TEAM VICTORY!');
+      if (this.blueScore >= 25) this.endMatch('🎉 BLUE TEAM 승리!');
+      else if (this.redScore >= 25) this.endMatch('🔥 RED TEAM 승리!');
     } else if (this.selectedMode === 'ffa') {
       this.blueScore = this.playerKills;
       if (this.playerKills >= 20) this.endMatch('👑 개인전 1등 우승!');
@@ -860,7 +1114,14 @@ class SkyBlastersGame {
     this.net.pushPlayerState(this.buildLocalNetState(), true);
   }
 
-  private takeDamage(amount: number, attackerName: string, attackerId?: string, weaponId = 0, headshot = false) {
+  private takeDamage(
+    amount: number,
+    attackerName: string,
+    attackerId?: string,
+    weaponId = 0,
+    headshot = false,
+    fromWorldPos?: THREE.Vector3
+  ) {
     if (!this.playerAlive || amount <= 0) return;
     if (this.shieldSkillActiveTime > 0) {
       amount = Math.round(amount * 0.35);
@@ -868,6 +1129,12 @@ class SkyBlastersGame {
     this.lastDamageTime = performance.now();
     this.sound.playHurt();
     this.hud.flashDamage();
+    if (fromWorldPos) {
+      const dx = fromWorldPos.x - this.playerPos.x;
+      const dz = fromWorldPos.z - this.playerPos.z;
+      const angleToAttacker = Math.atan2(dx, -dz);
+      this.hud.flashDamageDirection(angleToAttacker + this.playerYaw);
+    }
     this.cameraShake = Math.min(0.4, this.cameraShake + 0.14);
 
     if (this.playerShield > 0) {
@@ -884,7 +1151,8 @@ class SkyBlastersGame {
       this.respawnTimer = 3.0;
 
       if (this.selectedMode === 'tdm') {
-        this.redScore++;
+        if (this.playerTeam === 'red') this.blueScore++;
+        else this.redScore++;
         this.net.updateRoomScores(this.blueScore, this.redScore);
       }
 
@@ -911,12 +1179,16 @@ class SkyBlastersGame {
     const count = Object.keys(players).length;
     const el = document.getElementById('lobby-room-players');
     if (el) el.textContent = `참가자 ${count}명`;
+    if (this.currentRoomHostId) {
+      this.net.promoteHostIfNeeded(players, this.currentRoomHostId);
+    }
     if (this.appState === 'playing' || this.appState === 'paused') {
       this.actors.syncRemotePlayers(players, this.net.uid);
     }
   }
 
   private handleRoomMeta(meta: RoomMeta) {
+    this.currentRoomHostId = meta.hostId;
     if (!this.net.isHost) {
       this.blueScore = meta.blueScore || 0;
       this.redScore = meta.redScore || 0;
@@ -925,7 +1197,7 @@ class SkyBlastersGame {
   }
 
   private handleNetEvent(ev: NetEvent) {
-    if (this.appState !== 'playing') return;
+    if (this.appState !== 'playing' && this.appState !== 'paused') return;
     if (ev.type === 'shoot' && ev.ox !== undefined && ev.hx !== undefined) {
       const def = WEAPONS[ev.weapon] || WEAPONS[0];
       this.weapons.spawnTracer(
@@ -934,16 +1206,27 @@ class SkyBlastersGame {
         def.color
       );
     } else if (ev.type === 'hit' && ev.to === this.net.uid && ev.dmg) {
-      this.takeDamage(ev.dmg, ev.fromName || '상대', ev.from, ev.weapon, Boolean(ev.headshot));
-    } else if (ev.type === 'kill' && ev.from === this.net.uid) {
-      this.onLocalPlayerScoredKill(ev.toName || '상대', ev.weapon, Boolean(ev.headshot), 150);
+      const attacker = this.actors.targets.get(ev.from);
+      this.takeDamage(ev.dmg, ev.fromName || '상대', ev.from, ev.weapon, Boolean(ev.headshot), attacker?.pos);
+    } else if (ev.type === 'kill') {
+      if (ev.from === this.net.uid) {
+        this.onLocalPlayerScoredKill(ev.toName || '상대', ev.weapon, Boolean(ev.headshot), 150);
+      } else if (this.net.isHost && this.selectedMode === 'tdm') {
+        const killer = this.actors.targets.get(ev.from);
+        if (killer?.team === 'blue') this.blueScore++;
+        else if (killer?.team === 'red') this.redScore++;
+        this.net.updateRoomScores(this.blueScore, this.redScore);
+      }
+    } else if (ev.type === 'chat' && ev.from !== this.net.uid && ev.text) {
+      this.hud.pushQuickChat(ev.fromName || '동료', ev.text);
+      this.sound.playPickup();
     }
   }
 
   private buildLocalNetState(): PlayerNetState {
     return {
       uid: this.net.uid,
-      name: this.nickname,
+      name: this.nickname.slice(0, 14),
       skin: this.selectedSkin,
       team: this.playerTeam,
       hp: Math.round(this.playerHp),
@@ -982,6 +1265,10 @@ class SkyBlastersGame {
     if (this.shieldSkillCooldown > 0) this.shieldSkillCooldown = Math.max(0, this.shieldSkillCooldown - dt);
     if (this.shieldSkillActiveTime > 0) this.shieldSkillActiveTime = Math.max(0, this.shieldSkillActiveTime - dt);
     if (this.jumpPadLock > 0) this.jumpPadLock = Math.max(0, this.jumpPadLock - dt);
+    if (this.overdriveTime > 0) this.overdriveTime = Math.max(0, this.overdriveTime - dt);
+    if (this.overdriveTime <= 0 && this.playerAlive) {
+      this.ultCharge = Math.min(100, this.ultCharge + dt * 1.4); // Passive charge so everyone gets Q Ultimate!
+    }
 
     // Respawn countdown
     if (!this.playerAlive) {
@@ -1006,25 +1293,38 @@ class SkyBlastersGame {
     if (this.keys.has('KeyS')) moveDir.sub(fwd);
     if (this.keys.has('KeyD')) moveDir.add(right);
     if (this.keys.has('KeyA')) moveDir.sub(right);
+    if (Math.abs(this.touchMoveY) > 0.08) moveDir.addScaledVector(fwd, this.touchMoveY);
+    if (Math.abs(this.touchMoveX) > 0.08) moveDir.addScaledVector(right, this.touchMoveX);
     const isMoving = moveDir.lengthSq() > 0.001;
     if (isMoving) moveDir.normalize();
 
-    const baseSpeed = this.speedBoostTime > 0 ? 14.5 : this.mouseDownRight ? 6.8 : 10.2;
+    const baseSpeed = this.overdriveTime > 0 ? 14.8 : this.speedBoostTime > 0 ? 14.2 : this.mouseDownRight ? 6.8 : 10.4;
     if (this.dashBoostTime <= 0) {
       const accel = this.playerGrounded ? 16 : 6;
       this.playerVel.x = THREE.MathUtils.lerp(this.playerVel.x, moveDir.x * baseSpeed, Math.min(1, dt * accel));
       this.playerVel.z = THREE.MathUtils.lerp(this.playerVel.z, moveDir.z * baseSpeed, Math.min(1, dt * accel));
     }
 
-    if (this.keys.has('Space') && this.playerGrounded) {
-      this.playerVel.y = 10.6;
-      this.playerGrounded = false;
+    const spaceDown = this.keys.has('Space');
+    if (spaceDown && !this.spaceWasDown) {
+      this.triggerJumpOrJetpack();
     }
+    this.spaceWasDown = spaceDown;
 
     // Gravity & collision
     this.playerVel.y -= 26.5 * dt;
     const mv = moveWithColliders(this.playerPos, this.playerVel, dt, 0.52, 1.82, this.arena.colliders);
     this.playerGrounded = mv.grounded;
+    if (this.playerGrounded) {
+      this.doubleJumpReady = true;
+      if (isMoving) {
+        this.stepTimer -= dt;
+        if (this.stepTimer <= 0) {
+          this.stepTimer = 0.34;
+          this.sound.playStep();
+        }
+      }
+    }
 
     // Arena boundary clamp
     const lim = this.arena.halfSize - 1.5;
@@ -1072,19 +1372,20 @@ class SkyBlastersGame {
       }
     }
 
-    // Automatic firing when holding mouse down
-    if (this.mouseDownLeft && this.weapons.currentWeapon.automatic) {
+    // Automatic firing when holding mouse down (or touch fire / overdrive)
+    if ((this.mouseDownLeft || this.touchFiring) && (this.weapons.currentWeapon.automatic || this.overdriveTime > 0)) {
       this.tryFire();
     }
 
-    // Update Weapon System
+    // Update Weapon System (with direct enemy hit detection for Bouncy Launcher!)
     this.weapons.update(
       dt,
       isMoving,
       this.playerGrounded,
       this.mouseDownRight,
       this.arena.colliders,
-      (orb) => this.handleOrbExplosion(orb)
+      (orb) => this.handleOrbExplosion(orb),
+      (pos) => this.actors.checkSphereHitEnemy(pos, 0.45, this.playerTeam, this.selectedMode)
     );
 
     // Camera transform + FOV punch (ADS / Dash / Speed)
@@ -1097,11 +1398,7 @@ class SkyBlastersGame {
     }
 
     this.cameraShake = Math.max(0, this.cameraShake - dt * 2.2);
-    const sx = (Math.random() - 0.5) * this.cameraShake * 0.18;
-    const sy = (Math.random() - 0.5) * this.cameraShake * 0.18;
-
-    this.camera.position.set(this.playerPos.x + sx, this.playerPos.y + 1.62 + sy, this.playerPos.z);
-    this.camera.rotation.set(this.playerPitch, this.playerYaw, 0, 'YXZ');
+    this.syncCameraTransform();
 
     // Network sync (20Hz throttled)
     this.net.pushPlayerState(this.buildLocalNetState());
@@ -1139,10 +1436,10 @@ class SkyBlastersGame {
       this.camera.updateProjectionMatrix();
       this.camera.position.set(
         Math.sin(this.lobbyOrbitAngle) * r,
-        5.05 + Math.sin(this.elapsed * 0.7) * 0.18,
+        5.25 + Math.sin(this.elapsed * 0.7) * 0.16,
         Math.cos(this.lobbyOrbitAngle) * r
       );
-      this.camera.lookAt(0, 4.35, 0);
+      this.camera.lookAt(0, 4.15, 0);
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
       return;
@@ -1193,7 +1490,7 @@ class SkyBlastersGame {
         this.arena.ffaSpawns,
         (bot, dmg, fromPos, toPos) => {
           this.weapons.spawnTracer(fromPos, toPos, bot.team === 'blue' ? 0x38bdf8 : 0xf43f5e, 0.03);
-          if (dmg > 0) this.takeDamage(dmg, bot.name, bot.id, 0, false);
+          if (dmg > 0) this.takeDamage(dmg, bot.name, bot.id, 0, false, bot.pos);
         },
         (killer, victim) => {
           if (this.selectedMode === 'tdm') {
@@ -1212,7 +1509,9 @@ class SkyBlastersGame {
         this.playerMaxShield,
         1 - this.dashCooldown / this.dashMaxCd,
         1 - this.shieldSkillCooldown / this.shieldSkillMaxCd,
-        this.shieldSkillActiveTime > 0
+        this.shieldSkillActiveTime > 0,
+        this.overdriveTime > 0 ? (this.overdriveTime / 7.0) * 100 : this.ultCharge,
+        this.overdriveTime > 0
       );
       const showScope = this.weapons.currentIndex === 2 && this.weapons.adsBlend > 0.72;
       const spreadPx = THREE.MathUtils.lerp(
