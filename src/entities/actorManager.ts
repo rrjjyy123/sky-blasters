@@ -95,19 +95,19 @@ export class ActorManager {
     ctx.fillText(name.slice(0, 12), 128, 32);
 
     const tex = new THREE.CanvasTexture(canvas);
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
-    sprite.scale.set(1.9, 0.48, 1);
-    sprite.position.y = 0.34;
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true, transparent: true }));
+    sprite.scale.set(1.35, 0.34, 1);
+    sprite.position.y = 0.26;
     group.add(sprite);
 
     const bg = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.2, 0.14),
+      new THREE.PlaneGeometry(0.95, 0.11),
       new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide })
     );
     group.add(bg);
 
     const hpFill = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.14, 0.09),
+      new THREE.PlaneGeometry(0.90, 0.07),
       new THREE.MeshBasicMaterial({
         color: team === 'blue' ? 0x38bdf8 : isBoss ? 0xfacc15 : 0xf43f5e,
         side: THREE.DoubleSide
@@ -386,14 +386,19 @@ export class ActorManager {
     const camPos = camera.position;
 
     for (const t of this.targets.values()) {
-      // Face nameplate to camera
+      // Face nameplate to camera & gently clamp close-range scale so it never covers the HUD
       const plate = t.root.getObjectByName('nameplate');
-      if (plate) plate.lookAt(camPos);
+      if (plate) {
+        plate.lookAt(camPos);
+        const distToCam = camPos.distanceTo(t.pos);
+        const s = THREE.MathUtils.clamp(distToCam / 8.5, 0.42, 1.05);
+        plate.scale.setScalar(s);
+      }
 
       // Update HP bar scale
       const ratio = Math.max(0.001, t.hp / t.maxHp);
       t.hpBarFill.scale.x = ratio;
-      t.hpBarFill.position.x = -(1 - ratio) * 0.57;
+      t.hpBarFill.position.x = -(1 - ratio) * 0.45;
 
       // Hit flash wobble
       if (t.hitFlash > 0) {

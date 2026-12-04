@@ -193,7 +193,13 @@ export class ArenaBuilder {
       id === 'city'
         ? this.loader.makePBRMaterial('paving', 18, 18, 0xe2e8f0)
         : id === 'snow'
-          ? this.loader.makePBRMaterial('grass', 14, 14, 0xdff2ff)
+          ? new THREE.MeshStandardMaterial({
+              color: 0xeef6ff,
+              roughness: 0.72,
+              metalness: 0.05,
+              normalMap: this.loader.loadTiledTexture('./assets/tex/paving_nor.jpg', 14, 14, false),
+              normalScale: new THREE.Vector2(0.25, 0.25)
+            })
           : this.loader.makePBRMaterial('asphalt', 16, 16, 0x7c7fa6);
 
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(halfSize * 2 + 8, halfSize * 2 + 8), groundMat);
@@ -219,7 +225,7 @@ export class ArenaBuilder {
       id === 'city'
         ? this.loader.makePBRMaterial('concrete', 12, 2, 0xcbd5e1)
         : id === 'snow'
-          ? this.loader.makePBRMaterial('wood_deck', 10, 2, 0xe2e8f0)
+          ? this.loader.makePBRMaterial('concrete', 10, 2, 0xdbeafe)
           : this.loader.makePBRMaterial('concrete', 10, 2, 0x312e81);
     const wallAccent = id === 'city' ? 0x00f0ff : id === 'snow' ? 0x38bdf8 : 0xc084fc;
     const wallH = 6.5;
@@ -540,12 +546,27 @@ export class ArenaBuilder {
       pos[i * 3 + 2] = (Math.random() - 0.5) * 80;
     }
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.5, 'rgba(255,255,255,0.65)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+    const circleTex = new THREE.CanvasTexture(c);
+
     const mat = new THREE.PointsMaterial({
       color: id === 'snow' ? 0xffffff : id === 'spooky' ? 0xd946ef : 0x38bdf8,
-      size: id === 'snow' ? 0.32 : 0.22,
+      map: circleTex,
+      size: id === 'snow' ? 0.42 : 0.28,
       transparent: true,
-      opacity: id === 'snow' ? 0.88 : 0.65,
-      depthWrite: false
+      opacity: id === 'snow' ? 0.9 : 0.72,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
     });
     return new THREE.Points(geo, mat);
   }

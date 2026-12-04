@@ -457,17 +457,18 @@ html, body, #app {
   gap: 6px;
 }
 .w-slot {
-  background: rgba(8, 13, 30, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(8, 13, 30, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.35);
   padding: 6px 10px;
   border-radius: 10px;
   font-size: 12px;
   font-weight: 700;
-  color: #94a3b8;
+  color: #cbd5e1;
   display: flex;
   align-items: center;
   gap: 5px;
   transition: all 0.15s ease;
+  backdrop-filter: blur(8px);
 }
 .w-slot kbd {
   background: rgba(255,255,255,0.12);
@@ -790,7 +791,7 @@ input[type="text"]:focus, select:focus {
   background: rgba(15, 23, 42, 0.78);
   border: 1.5px solid rgba(148, 163, 184, 0.25);
   border-radius: 12px;
-  padding: 8px 6px;
+  padding: 8px 5px;
   color: #e2e8f0;
   cursor: pointer;
   display: flex;
@@ -798,11 +799,12 @@ input[type="text"]:focus, select:focus {
   align-items: center;
   gap: 3px;
   text-align: center;
+  word-break: keep-all;
   transition: all 0.14s ease;
 }
 .choice-card .emoji { font-size: 20px; }
-.choice-card strong { font-size: 12px; }
-.choice-card small { font-size: 10px; color: #94a3b8; }
+.choice-card strong { font-size: 11.5px; white-space: nowrap; }
+.choice-card small { font-size: 10px; color: #94a3b8; line-height: 1.25; }
 .choice-card.active {
   border-color: var(--cyan);
   background: rgba(0, 240, 255, 0.18);
@@ -830,9 +832,12 @@ input[type="text"]:focus, select:focus {
 }
 .preview-tip {
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.7);
-  text-shadow: 0 2px 6px #000;
-  margin-top: -12px;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(8, 13, 30, 0.55);
+  padding: 4px 12px;
+  border-radius: 99px;
+  margin-top: auto;
+  margin-bottom: 10px;
 }
 
 .cta-stack {

@@ -119,6 +119,7 @@ class SkyBlastersGame {
     this.renderer.autoClear = false;
 
     this.camera.rotation.order = 'YXZ';
+    this.loader.initDecoders(this.renderer);
     this.arenaBuilder = new ArenaBuilder(this.loader, this.renderer);
     this.weapons = new WeaponSystem(this.loader, this.scene);
     this.actors = new ActorManager(this.loader, this.scene);
@@ -181,6 +182,16 @@ class SkyBlastersGame {
     this.animate();
   }
 
+  private requestLockSafe() {
+    try {
+      const res = this.canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => {});
+      }
+    } catch {
+      // Ignore in sandboxed/headless environments
+    }
+  }
   private setupLobbyPedestal() {
     const base = new THREE.Mesh(
       new THREE.CylinderGeometry(1.5, 1.8, 0.35, 24),
@@ -475,7 +486,7 @@ class SkyBlastersGame {
     window.addEventListener('mousedown', (e) => {
       if (this.appState !== 'playing') return;
       if (!this.pointerLocked) {
-        this.canvas.requestPointerLock?.();
+        this.requestLockSafe();
         return;
       }
       if (e.button === 0) {
@@ -552,11 +563,7 @@ class SkyBlastersGame {
     this.sound.playBgm(this.selectedArena);
     this.net.pushPlayerState(this.buildLocalNetState(), true);
 
-    try {
-      this.canvas.requestPointerLock?.();
-    } catch {
-      // Browser may require second click on canvas
-    }
+    this.requestLockSafe();
   }
 
   private pauseGame() {
@@ -570,7 +577,7 @@ class SkyBlastersGame {
   private resumeGame() {
     this.appState = 'playing';
     document.getElementById('pause-overlay')!.classList.add('hidden');
-    this.canvas.requestPointerLock?.();
+    this.requestLockSafe();
   }
 
   private async returnToLobby() {
@@ -638,7 +645,8 @@ class SkyBlastersGame {
     const sp = pool[Math.floor(Math.random() * pool.length)];
     this.playerPos.copy(sp);
     this.playerVel.set(0, 0, 0);
-    this.playerYaw = Math.atan2(-sp.x, -sp.z);
+    // Camera faces -Z when yaw=0, so atan2(sp.x, sp.z) faces straight toward arena center (0,0,0)!
+    this.playerYaw = Math.atan2(sp.x, sp.z);
     this.playerPitch = 0;
     this.playerHp = this.playerMaxHp;
     this.playerShield = this.playerMaxShield;
@@ -1115,6 +1123,9 @@ class SkyBlastersGame {
 
     if (this.arena) {
       this.arena.ambientTick(dt, this.elapsed);
+      // Hide center shield pickup while lobby pedestal occupies center deck
+      const centerPk = this.arena.pickupMeshes.get('pk_center');
+      if (centerPk && this.appState === 'lobby') centerPk.visible = false;
     }
 
     if (this.appState === 'lobby') {
@@ -1123,15 +1134,15 @@ class SkyBlastersGame {
         this.lobbyHeroGroup.rotation.y += dt * 0.45;
       }
       this.lobbyOrbitAngle += dt * 0.12;
-      const r = 6.2;
-      this.camera.fov = 52;
+      const r = 5.4;
+      this.camera.fov = 48;
       this.camera.updateProjectionMatrix();
       this.camera.position.set(
         Math.sin(this.lobbyOrbitAngle) * r,
-        5.5 + Math.sin(this.elapsed * 0.7) * 0.25,
+        5.05 + Math.sin(this.elapsed * 0.7) * 0.18,
         Math.cos(this.lobbyOrbitAngle) * r
       );
-      this.camera.lookAt(0, 4.45, 0);
+      this.camera.lookAt(0, 4.35, 0);
       this.renderer.clear();
       this.renderer.render(this.scene, this.camera);
       return;

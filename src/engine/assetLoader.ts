@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
@@ -10,12 +12,28 @@ export interface LoadedGLB {
 
 export class AssetLoader {
   private gltfLoader = new GLTFLoader();
+  private ktx2Loader: KTX2Loader | null = null;
   private rgbeLoader = new RGBELoader();
   private texLoader = new THREE.TextureLoader();
 
   private glbCache = new Map<string, Promise<LoadedGLB>>();
   private hdrCache = new Map<string, Promise<THREE.Texture>>();
   private texCache = new Map<string, THREE.Texture>();
+
+  constructor(renderer?: THREE.WebGLRenderer) {
+    this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+    if (renderer) {
+      this.initDecoders(renderer);
+    }
+  }
+
+  public initDecoders(renderer: THREE.WebGLRenderer) {
+    if (this.ktx2Loader) return;
+    this.ktx2Loader = new KTX2Loader();
+    this.ktx2Loader.setTranscoderPath('./basis/');
+    this.ktx2Loader.detectSupport(renderer);
+    this.gltfLoader.setKTX2Loader(this.ktx2Loader);
+  }
 
   public loadGLB(url: string): Promise<LoadedGLB> {
     if (!this.glbCache.has(url)) {

@@ -287,10 +287,10 @@ export class WeaponSystem {
     const bobX = Math.cos(this.bobPhase) * bobScale;
     const bobY = Math.abs(Math.sin(this.bobPhase)) * bobScale;
 
-    // Viewmodel position & rotation
-    const hipX = 0.27;
-    const hipY = -0.24;
-    const hipZ = -0.48;
+    // Viewmodel position & rotation (angled cleanly clear of bottom-right HUD slots)
+    const hipX = 0.21;
+    const hipY = -0.21;
+    const hipZ = -0.46;
     const adsX = 0.0;
     const adsY = -0.155;
     const adsZ = -0.36;
