@@ -1,0 +1,30 @@
+{
+  "rules": {
+    "rooms": {
+      "$roomId": {
+        ".read": true,
+        ".write": true,
+        "meta": {
+          ".validate": "newData.hasChildren(['hostId', 'map', 'mode'])"
+        },
+        "players": {
+          "$uid": {
+            ".validate": "!newData.exists() || (newData.hasChildren(['name', 'x', 'y', 'z']) && newData.child('name').isString() && newData.child('name').val().length <= 18 && newData.child('hp').val() <= 200)"
+          }
+        },
+        "events": {
+          "$eventId": {
+            ".validate": "!newData.exists() || newData.hasChildren(['type', 'ts'])"
+          }
+        }
+      }
+    },
+    "leaderboard": {
+      ".read": true,
+      "$entryId": {
+        ".write": true,
+        ".validate": "!newData.exists() || (newData.hasChildren(['name', 'score']) && newData.child('name').isString() && newData.child('name').val().length <= 18 && newData.child('score').isNumber() && newData.child('score').val() >= 0 && newData.child('score').val() <= 999999)"
+      }
+    }
+  }
+}

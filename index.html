@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SKY BLASTERS — 3D 아케이드 멀티플레이 FPS</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Chakra+Petch:wght@600;700&family=Noto+Sans+KR:wght@500;700;900&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Damage / Shield / Scope Fullscreen Overlays -->
+    <div id="damage-vignette"></div>
+    <div id="shield-vignette"></div>
+    <div id="sniper-scope" class="hidden">
+      <div class="scope-ring">
+        <div class="scope-line-h"></div>
+        <div class="scope-line-v"></div>
+        <div class="scope-dot"></div>
+      </div>
+    </div>
+
+    <!-- Floating Damage Numbers Container -->
+    <div id="floating-dmg-layer"></div>
+
+    <!-- IN-GAME HUD -->
+    <div id="hud" class="hidden">
+      <!-- Top Bar: Match Score / Timer / Room Code -->
+      <div class="hud-top">
+        <div class="hud-score-box" id="hud-score-box">
+          <div class="team-score blue">
+            <span class="label">BLUE</span>
+            <span id="score-blue">0</span>
+          </div>
+          <div class="match-timer">
+            <div id="hud-mode-badge">팀 데스매치</div>
+            <div id="hud-timer">03:00</div>
+          </div>
+          <div class="team-score red">
+            <span class="label">RED</span>
+            <span id="score-red">0</span>
+          </div>
+        </div>
+        <div class="hud-room-pill" id="hud-room-pill">
+          <span>방 코드:</span> <strong id="hud-room-code">SOLO</strong>
+          <span class="divider">|</span>
+          <span id="hud-fps">60 FPS</span>
+        </div>
+      </div>
+
+      <!-- Top Left: Minimap Radar -->
+      <div class="hud-minimap-wrap">
+        <canvas id="minimap-canvas" width="164" height="164"></canvas>
+        <div class="minimap-label" id="hud-map-name">네온 시티</div>
+      </div>
+
+      <!-- Top Right: Kill Feed -->
+      <div id="kill-feed"></div>
+
+      <!-- Center: Crosshair & Hitmarker & Streak Banner -->
+      <div id="crosshair">
+        <div class="ch-line ch-top"></div>
+        <div class="ch-line ch-bottom"></div>
+        <div class="ch-line ch-left"></div>
+        <div class="ch-line ch-right"></div>
+        <div class="ch-dot"></div>
+        <div id="hitmarker">
+          <span class="hm-a"></span>
+          <span class="hm-b"></span>
+        </div>
+      </div>
+      <div id="streak-banner" class="hidden">DOUBLE KILL!</div>
+      <div id="reload-bar-wrap" class="hidden">
+        <div class="reload-text">재장전 중...</div>
+        <div class="reload-track"><div id="reload-bar-fill"></div></div>
+      </div>
+
+      <!-- Bottom Left: HP, Shield, Dash -->
+      <div class="hud-bottom-left">
+        <div class="stat-row">
+          <span class="stat-icon hp-icon">♥</span>
+          <div class="bar-track hp-track">
+            <div id="hp-fill" style="width: 100%"></div>
+          </div>
+          <span id="hp-text" class="stat-val">100</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-icon sh-icon">◈</span>
+          <div class="bar-track sh-track">
+            <div id="shield-fill" style="width: 100%"></div>
+          </div>
+          <span id="shield-text" class="stat-val">50</span>
+        </div>
+        <div class="ability-pills">
+          <div class="ability-pill" id="pill-dash">
+            <kbd>SHIFT</kbd> 대시
+            <div class="cd-bar"><div id="dash-cd-fill"></div></div>
+          </div>
+          <div class="ability-pill" id="pill-shield">
+            <kbd>E</kbd> 실드
+            <div class="cd-bar"><div id="shield-cd-fill"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Right: Weapon Slots & Ammo -->
+      <div class="hud-bottom-right">
+        <div class="weapon-slots" id="weapon-slots">
+          <div class="w-slot active" data-w="0"><kbd>1</kbd><span>펄스</span></div>
+          <div class="w-slot" data-w="1"><kbd>2</kbd><span>샷건</span></div>
+          <div class="w-slot" data-w="2"><kbd>3</kbd><span>스나이퍼</span></div>
+          <div class="w-slot" data-w="3"><kbd>4</kbd><span>런처</span></div>
+        </div>
+        <div class="ammo-panel">
+          <div id="weapon-name">펄스 블래스터</div>
+          <div class="ammo-numbers">
+            <span id="ammo-cur">30</span>
+            <span class="ammo-sep">/</span>
+            <span id="ammo-max">30</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Center: Quick Controls Hint -->
+      <div class="hud-controls-hint">
+        <span><kbd>WASD</kbd> 이동</span>
+        <span><kbd>SPACE</kbd> 점프</span>
+        <span><kbd>SHIFT</kbd> 대시</span>
+        <span><kbd>우클릭</kbd> 정밀조준</span>
+        <span><kbd>R</kbd> 재장전</span>
+        <span><kbd>TAB</kbd> 점수판</span>
+        <span><kbd>ESC</kbd> 일시정지</span>
+      </div>
+    </div>
+
+    <!-- Respawn Overlay -->
+    <div id="respawn-overlay" class="hidden">
+      <div class="respawn-card">
+        <div class="respawn-title">⚡ 에너지 방전!</div>
+        <div class="respawn-by" id="respawn-by">상대 블래스터에 적중</div>
+        <div class="respawn-count"><span id="respawn-timer">3</span>초 후 리스폰</div>
+      </div>
+    </div>
+
+    <!-- Scoreboard Overlay (Hold TAB) -->
+    <div id="scoreboard-overlay" class="hidden">
+      <div class="scoreboard-card">
+        <div class="sb-header">
+          <h2>🏆 실시간 전적판</h2>
+          <span id="sb-room-info">방 코드: SOLO</span>
+        </div>
+        <table class="sb-table">
+          <thead>
+            <tr>
+              <th>플레이어</th>
+              <th>팀</th>
+              <th>처치</th>
+              <th>방전</th>
+              <th>점수</th>
+            </tr>
+          </thead>
+          <tbody id="sb-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Pause Overlay (ESC) -->
+    <div id="pause-overlay" class="hidden">
+      <div class="modal-card">
+        <h2>⏸ 일시정지</h2>
+        <div class="setting-group">
+          <label>마우스 감도 <span id="pause-sens-val">1.0</span></label>
+          <input type="range" id="pause-sens" min="0.3" max="2.5" step="0.1" value="1.0" />
+        </div>
+        <div class="setting-group">
+          <label>효과음 볼륨 <span id="pause-vol-val">70%</span></label>
+          <input type="range" id="pause-vol" min="0" max="1" step="0.05" value="0.7" />
+        </div>
+        <div class="setting-group">
+          <label>그래픽 품질</label>
+          <select id="pause-quality">
+            <option value="high">높음 (HDRI + 그림자)</option>
+            <option value="medium" selected>보통 (균형 60FPS)</option>
+            <option value="low">저사양 (크롬북 최적화)</option>
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-resume" class="btn-primary">▶ 계속 플레이</button>
+          <button id="btn-exit-lobby" class="btn-secondary">🏠 로비로 나가기</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Match End Overlay -->
+    <div id="match-end-overlay" class="hidden">
+      <div class="modal-card match-end-card">
+        <div class="end-crown">🏆</div>
+        <h2 id="end-title">VICTORY!</h2>
+        <p id="end-subtitle">최종 점수 1,250점 · 처치 12회</p>
+        <div id="end-rankings" class="end-rankings"></div>
+        <div class="modal-actions">
+          <button id="btn-rematch" class="btn-primary">🔄 한 판 더!</button>
+          <button id="btn-end-lobby" class="btn-secondary">🏠 로비로</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MAIN LOBBY OVERLAY -->
+    <div id="lobby-overlay">
+      <div class="lobby-shell">
+        <header class="lobby-header">
+          <div class="brand">
+            <div class="brand-badge">3D ARCADE FPS</div>
+            <h1>SKY BLASTERS</h1>
+            <p>네온 에너지 블래스터 · 실시간 멀티플레이 &amp; AI 대전</p>
+          </div>
+          <div class="net-status" id="net-status-pill">
+            <span class="dot"></span>
+            <span id="net-status-text">Firebase 연결 중...</span>
+          </div>
+        </header>
+
+        <div class="lobby-grid">
+          <!-- Left Column: Profile, Skin, Settings -->
+          <section class="lobby-panel">
+            <h3>👤 파일럿 설정</h3>
+            <div class="nick-row">
+              <input type="text" id="input-nickname" maxlength="14" placeholder="닉네임 입력" />
+              <button id="btn-random-nick" class="btn-icon" title="랜덤 닉네임">🎲</button>
+            </div>
+
+            <h3>🦸 캐릭터 스킨</h3>
+            <div class="skin-grid" id="skin-grid"></div>
+
+            <h3>🗺️ 아레나 맵</h3>
+            <div class="map-grid" id="map-grid">
+              <button class="choice-card active" data-map="city">
+                <span class="emoji">🏙️</span>
+                <strong>네온 시티</strong>
+                <small>2층 고지대 · 점프패드</small>
+              </button>
+              <button class="choice-card" data-map="snow">
+                <span class="emoji">❄️</span>
+                <strong>스노우 플라자</strong>
+                <small>눈보라 · 빠른 난전</small>
+              </button>
+              <button class="choice-card" data-map="spooky">
+                <span class="emoji">🎃</span>
+                <strong>스푸키 캐슬</strong>
+                <small>야간 네온 · 유령 성곽</small>
+              </button>
+            </div>
+
+            <h3>⚔️ 게임 모드</h3>
+            <div class="mode-grid" id="mode-grid">
+              <button class="choice-card active" data-mode="tdm">
+                <span class="emoji">🔵🔴</span>
+                <strong>팀 데스매치</strong>
+                <small>3분 · 25킬 선취</small>
+              </button>
+              <button class="choice-card" data-mode="ffa">
+                <span class="emoji">👑</span>
+                <strong>개인전 FFA</strong>
+                <small>모두가 라이벌!</small>
+              </button>
+              <button class="choice-card" data-mode="wave">
+                <span class="emoji">🛡️</span>
+                <strong>웨이브 디펜스</strong>
+                <small>솔로/협동 몬스터 격퇴</small>
+              </button>
+            </div>
+          </section>
+
+          <!-- Center Spacer: Shows Live 3D Hero Preview -->
+          <section class="lobby-center-stage">
+            <div class="preview-badge" id="preview-skin-name">캡틴 가드</div>
+            <div class="preview-tip">드래그해서 3D 캐릭터 회전 가능</div>
+            <div class="cta-stack">
+              <button id="btn-play-solo" class="btn-play-main">
+                🚀 바로 게임 시작!
+                <small>AI 봇과 즉시 매치</small>
+              </button>
+              <div class="multi-box">
+                <div class="multi-header">🌐 친구와 실시간 멀티플레이 (Firebase)</div>
+                <div class="multi-row">
+                  <button id="btn-create-room" class="btn-multi">🏠 방 만들기</button>
+                  <div class="join-group">
+                    <input type="text" id="input-room-code" maxlength="4" placeholder="방코드 4자리" />
+                    <button id="btn-join-room" class="btn-multi accent">입장</button>
+                  </div>
+                </div>
+                <div id="room-lobby-status" class="room-lobby-status hidden">
+                  <span>방 코드: <strong id="lobby-room-code">----</strong></span>
+                  <button id="btn-copy-code" class="btn-mini">복사</button>
+                  <span id="lobby-room-players">참가자 1명</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right Column: Match Options & Live Leaderboard -->
+          <section class="lobby-panel">
+            <h3>⚙️ 매치 &amp; 그래픽</h3>
+            <div class="setting-row">
+              <label>AI 봇 수: <strong id="bot-count-val">5명</strong></label>
+              <input type="range" id="input-bot-count" min="0" max="8" step="1" value="5" />
+            </div>
+            <div class="setting-row">
+              <label>그래픽 품질</label>
+              <select id="input-quality">
+                <option value="high">높음 (HDRI + 실시간 그림자)</option>
+                <option value="medium" selected>보통 (부드러운 60FPS)</option>
+                <option value="low">저사양 (크롬북 최적화)</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <label>마우스 감도: <strong id="sens-val">1.0</strong></label>
+              <input type="range" id="input-sens" min="0.3" max="2.5" step="0.1" value="1.0" />
+            </div>
+
+            <div class="weapon-guide">
+              <h4>🔫 4종 에너지 블래스터</h4>
+              <ul>
+                <li><b>[1] 펄스 라이플</b> — 빠르고 안정적인 연사</li>
+                <li><b>[2] 스플래시 샷건</b> — 근거리 6발 폭발 산탄</li>
+                <li><b>[3] 볼트 스나이퍼</b> — 우클릭 스코프 + 헤드샷 2배</li>
+                <li><b>[4] 바운스 런처</b> — 튕기는 에너지탄 + 로켓점프!</li>
+              </ul>
+            </div>
+
+            <h3>🏆 실시간 명예의 전당</h3>
+            <div id="leaderboard-list" class="leaderboard-list">
+              <div class="lb-empty">기록을 불러오는 중...</div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay">
+      <div class="loader-box">
+        <div class="loader-logo">SKY BLASTERS</div>
+        <div class="loader-bar-track"><div id="loader-bar-fill"></div></div>
+        <div id="loader-text">3D 아레나와 블래스터 에셋을 불러오는 중...</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
